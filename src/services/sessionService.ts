@@ -13,8 +13,16 @@ export async function saveSession(session: LocalSession) {
   const otherStorage = session.rememberMe ? window.sessionStorage : window.localStorage;
   const sessionHash = await generateSessionHash(session);
 
-  storage.setItem(sessionKey, JSON.stringify(session));
+  const serializedSession = JSON.stringify(session);
+  const previousHash = storage.getItem(sessionHashKey);
   storage.setItem(sessionHashKey, sessionHash);
+  try {
+    storage.setItem(sessionKey, serializedSession);
+  } catch (error) {
+    if (previousHash === null) storage.removeItem(sessionHashKey);
+    else storage.setItem(sessionHashKey, previousHash);
+    throw error;
+  }
   otherStorage.removeItem(sessionKey);
   otherStorage.removeItem(sessionHashKey);
 }

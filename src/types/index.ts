@@ -33,6 +33,10 @@ export interface LocalSession {
   redirects?: RedirectRecords;
   Redirects?: RedirectRecords;
   RedirectRecords?: RedirectRecords;
+  access?: {
+    TrustAccess: boolean;
+    WillAccess: boolean;
+  } | null;
 }
 
 export interface RedirectRecords {

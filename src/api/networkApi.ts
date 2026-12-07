@@ -8,6 +8,9 @@ export interface NetworkDownlineNode {
   email: string;
   username: string;
   personalSales: number;
+  personalGroupSales: number;
+  trustReferenceCode: string | null;
+  willReferenceCode: string | null;
   rankName: string;
   totalDownline: number;
   downlines: NetworkDownlineNode[];
@@ -19,6 +22,9 @@ interface ApiNetworkDownlineNode {
   Email?: string;
   Username: string;
   PersonalSales: number;
+  PersonalGroupSales?: number;
+  TrustReferenceCode?: string | null;
+  WillReferenceCode?: string | null;
   RankName: string;
   TotalDownline: number;
   Downlines?: ApiNetworkDownlineNode[];
@@ -66,6 +72,9 @@ function normalizeNetworkNode(node: ApiNetworkDownlineNode): NetworkDownlineNode
     email,
     username: node.Username ?? email,
     personalSales: Number(node.PersonalSales ?? 0),
+    personalGroupSales: Number(node.PersonalGroupSales ?? 0),
+    trustReferenceCode: node.TrustReferenceCode ?? null,
+    willReferenceCode: node.WillReferenceCode ?? null,
     rankName: node.RankName,
     totalDownline: Number(node.TotalDownline ?? 0),
     downlines: (node.Downlines ?? []).map(normalizeNetworkNode)

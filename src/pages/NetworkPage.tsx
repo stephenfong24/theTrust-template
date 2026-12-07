@@ -1,4 +1,4 @@
-import { ChevronRight, Loader2, Search, Users } from "lucide-react";
+import { ChevronRight, Info, Loader2, Search, Users } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { networkApi, type NetworkCategory, type NetworkDownlineNode } from "../api/networkApi";
@@ -142,14 +142,37 @@ export function NetworkPage({ scope = "all", category = defaultCategory }: Netwo
       <section className="min-w-0 overflow-hidden rounded-lg border border-line bg-white shadow-soft">
         <div className="border-b border-line px-4 py-3">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <div>
+            <div className={category === "The Trust" ? "min-w-0" : undefined}>
               <div className="flex items-center gap-2">
                 <Users className="h-4 w-4 text-brandGold" />
                 <h2 className="text-base font-semibold text-textPrimary">Tree Menu</h2>
               </div>
-              <p className="mt-0.5 text-xs text-textSecondary">
-                {rootNode ? `${rootNode.fullName} has ${rootNode.totalDownline} direct downline${rootNode.totalDownline === 1 ? "" : "s"}.` : "Load direct network downlines."}
-              </p>
+              {category === "The Trust" && (
+                <p className="mb-2 mt-0.5 flex w-fit max-w-full items-start gap-1.5 rounded-md bg-amber-50/70 px-3 py-2 text-sm text-textPrimary">
+                  <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brandGold" aria-hidden="true" />
+                  <span>
+                    <strong className="font-semibold">Personal</strong> = Personal Sales · <strong className="font-semibold">Group</strong> = Personal Group Sales
+                  </span>
+                </p>
+              )}
+              {category === "The Trust" && rootNode ? (
+                <div className="mt-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+                    <span className="min-w-0 font-semibold text-textPrimary [overflow-wrap:anywhere]">{rootNode.fullName}</span>
+                    <TrustReferenceBadge code={rootNode.trustReferenceCode} />
+                  </div>
+                  <p className="break-all text-xs text-textSecondary">{rootNode.email || rootNode.username}</p>
+                  <div className="flex flex-wrap gap-x-2 gap-y-1">
+                    <NetworkMetric label="Personal Sales" value={formatCurrency(rootNode.personalSales)} />
+                    <NetworkMetric label="Group Sales" value={formatCurrency(rootNode.personalGroupSales)} separated />
+                    <NetworkMetric label="Direct Downlines" value={rootNode.totalDownline} separated />
+                  </div>
+                </div>
+              ) : (
+                <p className="mt-0.5 text-xs text-textSecondary">
+                  {rootNode ? `${rootNode.fullName} has ${rootNode.totalDownline} direct downline${rootNode.totalDownline === 1 ? "" : "s"}.` : "Load direct network downlines."}
+                </p>
+              )}
             </div>
             <form onSubmit={submitSearch} className="flex w-full flex-col gap-2 sm:flex-row lg:w-auto">
               <input
@@ -195,6 +218,7 @@ export function NetworkPage({ scope = "all", category = defaultCategory }: Netwo
                 <TreeNode
                   key={node.userId}
                   node={node}
+                  category={category}
                   depth={0}
                   childrenById={childrenById}
                   expandedIds={expandedIds}
@@ -212,6 +236,7 @@ export function NetworkPage({ scope = "all", category = defaultCategory }: Netwo
 
 function TreeNode({
   node,
+  category,
   depth,
   childrenById,
   expandedIds,
@@ -219,6 +244,7 @@ function TreeNode({
   onToggle
 }: {
   node: NetworkDownlineNode;
+  category: NetworkCategory;
   depth: number;
   childrenById: Map<string, NetworkDownlineNode[]>;
   expandedIds: Set<string>;
@@ -250,20 +276,36 @@ function TreeNode({
         >
           {loading ? <Loader2 className="h-4 w-4 animate-spin text-brandGold" /> : <ChevronRight className={open ? "h-4 w-4 rotate-90 transition" : "h-4 w-4 transition"} />}
         </button>
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-          <RankingBadge rankName={node.rankName} />
-          <span className="min-w-0 max-w-full break-words font-semibold text-textPrimary sm:max-w-56 sm:truncate">{node.fullName}</span>
-          <InlineSeparator />
-          <span className="min-w-0 break-all text-xs text-textSecondary">{node.email || node.username}</span>
-          <InlineSeparator />
-          <span className="min-w-0 text-xs text-textSecondary">
-            Personal Sales: <strong className="font-semibold text-textPrimary">{formatCurrency(node.personalSales)}</strong>
-          </span>
-          <InlineSeparator />
-          <span className="min-w-0 text-xs text-textSecondary">
-            Direct Downlines: <strong className="font-semibold text-textPrimary">{node.totalDownline}</strong>
-          </span>
-        </div>
+        {category === "The Trust" ? (
+          <div className="flex min-w-0 flex-1 items-start gap-x-2 text-sm">
+            <RankingBadge rankName={node.rankName} />
+            <div className="flex min-h-6 min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="min-w-0 font-semibold text-textPrimary [overflow-wrap:anywhere]">{node.fullName}</span>
+              <TrustReferenceBadge code={node.trustReferenceCode} />
+              <span className="min-w-0 text-xs text-textSecondary [overflow-wrap:anywhere]">
+                <InlineSeparator /> {node.email || node.username}
+              </span>
+              <NetworkMetric label="Personal" value={formatCurrency(node.personalSales)} separated />
+              <NetworkMetric label="Group" value={formatCurrency(node.personalGroupSales)} separated />
+              <NetworkMetric label="Downlines" value={node.totalDownline} separated />
+            </div>
+          </div>
+        ) : (
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+            <RankingBadge rankName={node.rankName} />
+            <span className="min-w-0 max-w-full break-words font-semibold text-textPrimary sm:max-w-56 sm:truncate">{node.fullName}</span>
+            <InlineSeparator />
+            <span className="min-w-0 break-all text-xs text-textSecondary">{node.email || node.username}</span>
+            <InlineSeparator />
+            <span className="min-w-0 text-xs text-textSecondary">
+              Personal Sales: <strong className="font-semibold text-textPrimary">{formatCurrency(node.personalSales)}</strong>
+            </span>
+            <InlineSeparator />
+            <span className="min-w-0 text-xs text-textSecondary">
+              Direct Downlines: <strong className="font-semibold text-textPrimary">{node.totalDownline}</strong>
+            </span>
+          </div>
+        )}
       </div>
       {open && children.length > 0 ? (
         <div className="mt-0.5 min-w-0 space-y-0.5">
@@ -271,6 +313,7 @@ function TreeNode({
             <TreeNode
               key={child.userId}
               node={child}
+              category={category}
               depth={depth + 1}
               childrenById={childrenById}
               expandedIds={expandedIds}
@@ -281,6 +324,25 @@ function TreeNode({
         </div>
       ) : null}
     </div>
+  );
+}
+
+function TrustReferenceBadge({ code }: { code: string | null }) {
+  if (!code?.trim()) return null;
+
+  return (
+    <span className="min-w-0 rounded-md border border-brandGold/30 bg-[#FFF8E1] px-1.5 py-0.5 text-xs font-semibold text-[#8A650F] [overflow-wrap:anywhere]">
+      {code}
+    </span>
+  );
+}
+
+function NetworkMetric({ label, value, separated = false }: { label: string; value: string | number; separated?: boolean }) {
+  return (
+    <span className="min-w-0 text-xs text-textSecondary [overflow-wrap:anywhere]">
+      {separated ? <><InlineSeparator />{" "}</> : null}
+      {label}: <strong className="font-semibold text-textPrimary">{value}</strong>
+    </span>
   );
 }
 

@@ -1,4 +1,4 @@
-import { createContext, useEffect, useMemo, useState } from "react";
+import { createContext, useEffect, useMemo, useRef, useState } from "react";
 import type { LocalSession } from "../types";
 import { getSession, signIn, signOut } from "../services/authService";
 import { saveSession } from "../services/sessionService";
@@ -9,6 +9,7 @@ interface AuthContextValue {
   session: LocalSession | null;
   status: AuthStatus;
   login: (username: string, password: string, rememberMe: boolean, turnstileToken: string) => Promise<void>;
+  completeSsoLogin: (session: LocalSession) => Promise<void>;
   logout: () => void;
   updateSessionProfile: (profile: Partial<Pick<LocalSession, "name" | "email" | "avatarUrl" | "AvatarUrl">>) => Promise<void>;
   updateSessionRedirects: (redirects: Partial<NonNullable<LocalSession["Redirects"]>>) => Promise<void>;
@@ -20,12 +21,14 @@ export const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<LocalSession | null>(null);
   const [status, setStatus] = useState<AuthStatus>("initializing");
+  const restoration = useRef<ReturnType<typeof getSession> | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    const storedSession = (restoration.current ??= getSession());
 
     async function restoreSession() {
-      const result = await getSession();
+      const result = await storedSession;
       if (cancelled) return;
 
       if (result.status === "valid") {
@@ -38,7 +41,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setStatus(result.status === "tampered" ? "tampered" : "unauthenticated");
     }
 
-    restoreSession();
+    restoreSession().catch(() => {
+      if (!cancelled) setStatus("unauthenticated");
+    });
 
     return () => {
       cancelled = true;
@@ -51,6 +56,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       status,
       login: async (email, password, rememberMe, turnstileToken) => {
         const nextSession = await signIn(email, password, rememberMe, turnstileToken);
+        setSession(nextSession);
+        setStatus("authenticated");
+      },
+      completeSsoLogin: async (nextSession) => {
+        await restoration.current?.catch(() => undefined);
+        await saveSession(nextSession);
         setSession(nextSession);
         setStatus("authenticated");
       },

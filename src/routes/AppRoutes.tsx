@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { matchPath, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AppLayout } from "../layouts/AppLayout";
 import { AdministratorListPage } from "../pages/AdministratorListPage";
 import { AgentSignupPage } from "../pages/AgentSignupPage";
@@ -18,6 +18,7 @@ import { AddResourcePage } from "../pages/AddResourcePage";
 import { AgentsListingPage } from "../pages/AgentsListingPage";
 import { ResourceCentrePage } from "../pages/ResourceCentrePage";
 import { ResetPasswordPage } from "../pages/ResetPasswordPage";
+import { SsoCallbackPage } from "../pages/SsoCallbackPage";
 import { GeneralSettingsPage } from "../pages/GeneralSettingsPage";
 import { TrustApplicationPage } from "../pages/TrustApplicationPage";
 import { TrustApplicationDocumentViewerPage } from "../pages/TrustApplicationDocumentViewerPage";
@@ -30,6 +31,7 @@ import { TrustPlanForm } from "../pages/trust-plan/TrustPlanForm";
 import { TrustPlanList } from "../pages/trust-plan/TrustPlanList";
 import { AccessDeniedPage, BlankPage, DashboardPage, NotFoundPage, SessionValidationFailedPage } from "../pages/FeaturePages";
 import { useAuth } from "../hooks/useAuth";
+import { ssoCallbackPath } from "../services/ssoService";
 import { ProtectedRoute } from "./ProtectedRoute";
 
 const blankRoutes = [
@@ -46,12 +48,13 @@ export function AppRoutes() {
   const { status } = useAuth();
   const location = useLocation();
 
-  if (status === "tampered" && location.pathname !== "/session-invalid") {
+  if (status === "tampered" && location.pathname !== "/session-invalid" && !matchPath(ssoCallbackPath, location.pathname)) {
     return <Navigate to="/session-invalid" replace />;
   }
 
   return (
     <Routes>
+      <Route path={ssoCallbackPath} element={<SsoCallbackPage />} />
       <Route path="/login" element={<LoginPage />} />
       <Route path="/session-invalid" element={<SessionValidationFailedPage />} />
       <Route path="/agent/signup" element={<Navigate to="/login" replace />} />

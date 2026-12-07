@@ -1,5 +1,5 @@
 import { AlertTriangle, ArrowRight, BadgeCheck, CircleCheck, Calendar, Check, CircleHelp, CircleMinus, ClipboardList, Clock, CreditCard, Download, Eye, FileOutput, FileSpreadsheet, FileText, FileType, Forward, Gift, HandCoins, Info, Landmark, Mail, Pencil, Percent, Phone, Plus, RotateCcw, Search, Split, Trash2, Upload, UserRound, Users, Wallet, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate, useParams } from "react-router-dom";
 import { documentDownloadApi, type DocumentDownloadItem } from "../api/documentDownloadApi";
@@ -14,6 +14,7 @@ import {
   type TrustApplicationStatusStatistic,
   type TrustApplicationWorkflowStatus
 } from "../api/trustApplicationApi";
+import { getTrustAllocationTypeLabel, mapTrustAllocationTypeLabels } from "../utils/trustAllocationTypes";
 import { lookupApi, type ActiveTrustPlanLookupItem, type BankLookupItem } from "../api/lookupApi";
 import { EmptyState } from "../components/common/EmptyState";
 import { LoadingSkeleton } from "../components/common/LoadingSkeleton";
@@ -725,11 +726,12 @@ function TrustApplicationViewDrawer({ record, onClose, onDecisionSubmitted }: { 
   const refreshViewDetail = useCallback(async () => {
     if (!record) return;
 
-    const [updatedDetail, banks] = await Promise.all([
+    const [updatedDetail, banks, allocationTypes] = await Promise.all([
       trustApplicationApi.getTrustApplication(record.TrustID),
-      lookupApi.getBankList().catch(() => [])
+      lookupApi.getBankList().catch(() => []),
+      lookupApi.getAssetAllocationTypeList().catch(() => [])
     ]);
-    setDetail(mapTrustApplicationViewDetail(updatedDetail, record, createBankDescriptionMap(banks)));
+    setDetail(mapTrustApplicationViewDetail(updatedDetail, record, createBankDescriptionMap(banks), mapTrustAllocationTypeLabels(allocationTypes)));
     onDecisionSubmitted();
   }, [onDecisionSubmitted, record]);
 
@@ -777,22 +779,14 @@ function TrustApplicationViewDrawer({ record, onClose, onDecisionSubmitted }: { 
       setLoadError("");
 
       try {
-        const [applicationResult, bankResult] = await Promise.allSettled([
+        const [application, banks, allocationTypes] = await Promise.all([
           trustApplicationApi.getTrustApplication(record.TrustID),
-          lookupApi.getBankList()
+          lookupApi.getBankList().catch(() => []),
+          lookupApi.getAssetAllocationTypeList().catch(() => [])
         ]);
         if (cancelled) return;
 
-        if (bankResult.status === "fulfilled") {
-          const descriptions = createBankDescriptionMap(bankResult.value);
-          if (applicationResult.status === "fulfilled") setDetail(mapTrustApplicationViewDetail(applicationResult.value, record, descriptions));
-        } else {
-          if (applicationResult.status === "fulfilled") setDetail(mapTrustApplicationViewDetail(applicationResult.value, record, new Map()));
-        }
-
-        if (applicationResult.status === "rejected") {
-          throw applicationResult.reason;
-        }
+        setDetail(mapTrustApplicationViewDetail(application, record, createBankDescriptionMap(banks), mapTrustAllocationTypeLabels(allocationTypes)));
       } catch (error) {
         if (!cancelled) {
           if (canViewTrustApplicationFromListingRecord(session?.role)) {
@@ -3351,6 +3345,8 @@ function PaymentAllocationsModal({
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [removeConfirmTarget, setRemoveConfirmTarget] = useState<PaymentAllocationModalRow | null>(null);
   const [error, setError] = useState("");
+  const allocationTableScrollRef = useRef<HTMLDivElement>(null);
+  const scrollToNewAllocation = useRef(false);
 
   const placementAmount = toPaymentMoney(payment?.TrustAssetAmount ?? detail.payment?.TrustAssetAmount ?? getPaymentNumberFromText(detail.summary.find((item) => item.label === "Trust Amount")?.value));
   const visibleRows = rows.filter(shouldShowPaymentAllocationRow);
@@ -3361,6 +3357,14 @@ function PaymentAllocationsModal({
   const canAddAmount = amountValue > 0 && amountValue <= balanceAmount;
   const isBalanced = placementAmount > 0 && countableRows.length > 0 && paymentMoneyEqual(allocatedAmount, placementAmount);
   const newRows = rows.filter((row) => row.isNew);
+
+  useLayoutEffect(() => {
+    const tableViewport = allocationTableScrollRef.current;
+    if (!scrollToNewAllocation.current || !tableViewport) return;
+
+    scrollToNewAllocation.current = false;
+    tableViewport.scrollTop = tableViewport.scrollHeight;
+  }, [newRows.length]);
 
   useEffect(() => {
     if (!open) return;
@@ -3404,6 +3408,7 @@ function PaymentAllocationsModal({
   const addAllocationRow = () => {
     if (!canAddAmount) return;
 
+    scrollToNewAllocation.current = true;
     setRows((currentRows) => [
       ...currentRows,
       {
@@ -3481,93 +3486,94 @@ function PaymentAllocationsModal({
   };
 
   return (
-    <Modal open={open} title="Payment Allocations" maxWidthClass="max-w-4xl" onClose={onClose}>
-      <div className="flex max-h-[78vh] min-h-0 flex-col gap-4 overflow-hidden pr-1">
-        <div className="grid gap-3 md:grid-cols-[1.4fr_0.6fr]">
-          <div className="rounded-lg border border-line bg-white p-3">
-            <p className="text-xs font-semibold uppercase tracking-wide text-textSecondary">Trust Submission</p>
-            <p className="mt-1 text-base font-bold text-ink">{detail.trustId}</p>
-            <p className="mt-1 text-sm font-semibold text-textSecondary">{detail.trustPlanName}</p>
-          </div>
-          <div className="rounded-lg border border-line bg-white p-3">
-            <p className="text-xs font-semibold uppercase tracking-wide text-textSecondary">Trust Placement Amount</p>
-            <p className="mt-1 text-lg font-bold text-ink">{formatCurrency(placementAmount)}</p>
-          </div>
+    <Modal
+      open={open}
+      title="Payment Allocations"
+      titleClassName="text-base"
+      maxWidthClass="max-w-4xl"
+      onClose={onClose}
+      footer={
+        <div className="flex shrink-0 justify-end border-t border-line px-5 py-3">
+          <Button type="button" size="sm" onClick={() => void submitAllocations()} disabled={!isBalanced || loading || submitting}>
+            {submitting ? "Submitting..." : "Submit"}
+          </Button>
         </div>
-
-        <div className="grid gap-3 sm:grid-cols-3">
+      }
+    >
+      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+        <div className="flex min-w-0 flex-col gap-2.5 lg:border-r lg:border-line lg:pr-3">
+          <PaymentAllocationSummary label="Trust Submission" value={detail.trustId} secondary={detail.trustPlanName} />
+          <PaymentAllocationSummary label="Trust Placement Amount" value={formatCurrency(placementAmount)} />
           <PaymentAllocationSummary label="Total Allocation" value={formatCurrency(allocatedAmount)} />
           <PaymentAllocationSummary label="Balance Amount" value={formatCurrency(balanceAmount)} tone={paymentMoneyEqual(balanceAmount, 0) ? "green" : "amber"} />
           <PaymentAllocationSummary label="Allocation Status" value={isBalanced ? "Balanced" : "Incomplete"} tone={isBalanced ? "green" : "amber"} />
         </div>
 
-        <div className="rounded-lg border border-line bg-white p-3">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-            <label className="flex-1 text-sm font-semibold text-textPrimary">
-              Allocation Amount
-              <input
-                value={amountInput}
-                onChange={(event) => setAmountInput(event.target.value)}
-                placeholder="0.00"
-                inputMode="decimal"
-                className="mt-2 h-11 w-full rounded-lg border border-line bg-white px-3 text-sm font-medium text-textPrimary focus:border-ink focus:outline-none focus:ring-1 focus:ring-ink"
-              />
-            </label>
-            <Button type="button" variant="outline" onClick={addAllocationRow} disabled={loading || !canAddAmount}>
-              <Plus className="h-4 w-4" />
-              Add
-            </Button>
+        <div className="flex min-w-0 flex-col gap-3">
+          <div className="rounded-lg border border-line bg-white p-3">
+            <div className="flex items-end gap-2">
+              <label className="min-w-0 flex-1 text-sm font-semibold text-textPrimary">
+                Allocation Amount
+                <input
+                  value={amountInput}
+                  onChange={(event) => setAmountInput(event.target.value)}
+                  placeholder="0.00"
+                  inputMode="decimal"
+                  className="mt-1.5 block h-9 w-full rounded-lg border border-line bg-white px-3 text-sm font-medium text-textPrimary focus:border-ink focus:outline-none focus:ring-1 focus:ring-ink"
+                />
+              </label>
+              <Button type="button" size="sm" variant="outline" onClick={addAllocationRow} disabled={loading || !canAddAmount}>
+                <Plus className="h-4 w-4" />
+                Add
+              </Button>
+            </div>
+            {amountInput && !canAddAmount ? (
+              <p className="mt-2 text-xs font-semibold text-red-600">Enter an amount greater than RM 0.00 and not more than the balance amount.</p>
+            ) : null}
           </div>
-          {amountInput && !canAddAmount ? (
-            <p className="mt-2 text-xs font-semibold text-red-600">Enter an amount greater than RM 0.00 and not more than the balance amount.</p>
-          ) : null}
-        </div>
 
-        {error ? <div className="rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">{error}</div> : null}
+          {error ? <div className="rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">{error}</div> : null}
 
-        <div className="overflow-hidden rounded-lg border border-line bg-white">
           <div
-            className="overscroll-contain"
-            style={{
-              maxHeight: "260px",
-              overflowX: "auto",
-              overflowY: visibleRows.length > 3 ? "scroll" : "auto",
-              scrollbarGutter: "stable"
-            }}
+            ref={allocationTableScrollRef}
+            role="region"
+            aria-label="Payment allocation records"
+            tabIndex={0}
+            className="max-h-[min(22rem,50dvh)] overflow-auto rounded-lg border border-line bg-white pb-2 [scrollbar-gutter:stable] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ink lg:max-h-[clamp(10rem,calc(100dvh-18rem),22rem)]"
           >
-            <div className="min-w-[680px] pb-6">
-              <table className="w-full text-left text-sm">
-                <thead className="sticky top-0 z-10 bg-soft text-xs uppercase tracking-wide text-textSecondary">
-                  <tr>
-                    <TableHead>Payment No.</TableHead>
-                    <TableHead>Reference</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Amount</TableHead>
-                    <TableHead className="text-right">Action</TableHead>
-                  </tr>
-                </thead>
-                <tbody>
-                  {loading ? (
-                    <EmptyTableRow colSpan={5} message="Loading payment allocations..." />
-                  ) : visibleRows.length ? (
-                    visibleRows.map((row) => {
-                      const removable = row.isNew || canRemovePaymentAllocation(row);
-                      return (
-                        <tr key={row.localId} className="transition hover:bg-gray-50">
-                          <TableCell className="font-semibold text-textPrimary">{formatPaymentNo(row.paymentNo)}</TableCell>
-                          <TableCell>
-                            <div className="font-semibold text-textPrimary">{row.reference}</div>
-                            <div className="mt-1 text-xs text-textSecondary">{row.paymentDate}</div>
-                          </TableCell>
-                          <TableCell>
-                            <StatusBadge status={formatStatusLabel(row.status)} />
-                          </TableCell>
-                          <TableCell className="font-semibold text-textPrimary">{formatCurrency(row.amount)}</TableCell>
-                          <TableCell className="text-right">
+            <table className="w-full min-w-[29rem] text-left text-sm">
+              <thead className="sticky top-0 z-10 bg-gray-100 text-xs uppercase text-textSecondary [&_th]:py-2">
+                <tr>
+                  <TableHead>Payment No.</TableHead>
+                  <TableHead>Reference</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead className="text-right">Amount</TableHead>
+                  <TableHead className="text-right">Action</TableHead>
+                </tr>
+              </thead>
+              <tbody className="[&_td]:py-2 [&>tr:last-child>td]:border-b-0">
+                {loading ? (
+                  <EmptyTableRow colSpan={5} message="Loading payment allocations..." />
+                ) : visibleRows.length ? (
+                  visibleRows.map((row) => {
+                    const removable = row.isNew || canRemovePaymentAllocation(row);
+                    return (
+                      <tr key={row.localId} className="transition hover:bg-gray-50">
+                        <TableCell className="font-semibold text-textPrimary">{formatPaymentNo(row.paymentNo)}</TableCell>
+                        <TableCell nowrap={false}>
+                          <div className="font-semibold text-textPrimary [overflow-wrap:anywhere]">{row.reference}</div>
+                          <div className="text-xs text-textSecondary">{row.paymentDate}</div>
+                        </TableCell>
+                        <TableCell>
+                          <StatusBadge status={formatStatusLabel(row.status)} />
+                        </TableCell>
+                        <TableCell className="text-right font-semibold tabular-nums text-textPrimary">{formatCurrency(row.amount)}</TableCell>
+                        <TableCell className="text-right">
                           <Button
                             type="button"
                             size="icon"
                             variant="destructive"
+                            className="size-8"
                             onClick={() => removeAllocationRow(row)}
                             disabled={!removable || removingId === row.localId}
                             aria-label={`Remove ${row.reference}`}
@@ -3575,23 +3581,16 @@ function PaymentAllocationsModal({
                           >
                             <Trash2 className="h-4 w-4" />
                           </Button>
-                          </TableCell>
-                        </tr>
-                      );
-                    })
-                  ) : (
-                    <EmptyTableRow colSpan={5} message="No payment allocations added yet." />
-                  )}
-                </tbody>
-              </table>
-            </div>
+                        </TableCell>
+                      </tr>
+                    );
+                  })
+                ) : (
+                  <EmptyTableRow colSpan={5} message="No payment allocations added yet." />
+                )}
+              </tbody>
+            </table>
           </div>
-        </div>
-
-        <div className="flex justify-end border-t border-line pt-4">
-          <Button type="button" onClick={() => void submitAllocations()} disabled={!isBalanced || loading || submitting}>
-            {submitting ? "Submitting..." : "Submit"}
-          </Button>
         </div>
       </div>
       <ConfirmDialog
@@ -3611,12 +3610,18 @@ function PaymentAllocationsModal({
   );
 }
 
-function PaymentAllocationSummary({ label, value, tone = "neutral" }: { label: string; value: string; tone?: "neutral" | "green" | "amber" }) {
-  const toneClass = tone === "green" ? "bg-green-50 text-green-700" : tone === "amber" ? "bg-amber-50 text-amber-700" : "bg-white text-ink";
+function PaymentAllocationSummary({ label, value, secondary, tone = "neutral" }: {
+  label: string;
+  value: string;
+  secondary?: string;
+  tone?: "neutral" | "green" | "amber";
+}) {
+  const toneClass = tone === "green" ? "bg-amber-50 text-green-700" : tone === "amber" ? "bg-amber-50 text-amber-700" : "bg-white text-ink";
   return (
-    <div className={`rounded-lg border border-line p-3 ${toneClass}`}>
-      <p className="text-xs font-semibold uppercase tracking-wide text-textSecondary">{label}</p>
-      <p className="mt-1 text-sm font-bold">{value}</p>
+    <div className={`rounded-lg border border-line px-3 py-2.5 ${toneClass}`}>
+      <p className="text-xs font-semibold uppercase text-textSecondary">{label}</p>
+      <p className="mt-0.5 text-sm font-bold">{value}</p>
+      {secondary ? <p className="break-words text-xs font-semibold text-textSecondary">{secondary}</p> : null}
     </div>
   );
 }
@@ -4100,7 +4105,7 @@ function SectionedInfoGrid({ sections, columns = 2 }: { sections: ViewInfoSectio
   );
 }
 
-function mapTrustApplicationViewDetail(detail: TrustApplicationDetail, record: TrustApplicationListItem, bankDescriptions: Map<string, string>): ViewDetail {
+function mapTrustApplicationViewDetail(detail: TrustApplicationDetail, record: TrustApplicationListItem, bankDescriptions: Map<string, string>, allocationTypeLabels: ReadonlyMap<number, string>): ViewDetail {
   const step1 = asRecord(detail.Step1);
   const step2 = asRecord(detail.Step2);
   const step3 = asRecord(detail.Step3);
@@ -4244,7 +4249,7 @@ function mapTrustApplicationViewDetail(detail: TrustApplicationDetail, record: T
   const beneficiaries = mapBeneficiaries(asArray(step3?.Beneficiaries));
   const caretaker = mapCaretaker(step3);
   const afterLifetime = mapAfterLifetime(step3);
-  const allocations = mapAllocations(step4, asArray(step3?.Beneficiaries));
+  const allocations = mapAllocations(step4, asArray(step3?.Beneficiaries), allocationTypeLabels);
   const trustDeed = cleanInfoItems([
     { label: "Stamping Required", value: formatBoolean(getBoolean(step5, "IsStampingRequired")) },
     { label: "Signing Method", value: formatCodeLabel(getString(step5, "SigningMethod")) },
@@ -4750,7 +4755,7 @@ function mapAfterLifetime(step3: Record<string, unknown> | null) {
   ]);
 }
 
-function mapAllocations(step4: Record<string, unknown> | null, beneficiaries: Record<string, unknown>[]): ViewAllocationDetail {
+function mapAllocations(step4: Record<string, unknown> | null, beneficiaries: Record<string, unknown>[], allocationTypeLabels: ReadonlyMap<number, string>): ViewAllocationDetail {
   const beneficiaryNames = new Map<string, string>(
     beneficiaries
       .map((beneficiary): [string, string] => [String(getNumber(beneficiary, "BeneficiaryID") ?? getString(beneficiary, "BeneficiaryClientID")), getString(beneficiary, "FullName")])
@@ -4765,7 +4770,7 @@ function mapAllocations(step4: Record<string, unknown> | null, beneficiaries: Re
   ];
 
   return {
-    allocationType: cleanInfoItems([{ label: "Allocation Type", value: formatAllocationType(allocationType) }]),
+    allocationType: cleanInfoItems([{ label: "Allocation Type", value: getTrustAllocationTypeLabel(allocationType, allocationTypeLabels) }]),
     beneficiaries: beneficiaryItems
   };
 }
@@ -4791,20 +4796,6 @@ function createEqualPercentageValues(count: number) {
   const baseCents = Math.floor(totalCents / count);
   const remainderCents = totalCents - baseCents * count;
   return Array.from({ length: count }, (_, index) => (baseCents + (index === count - 1 ? remainderCents : 0)) / 100);
-}
-
-function formatAllocationType(value?: number | null) {
-  const options = [
-    "Type 1 - 100% to one Main Beneficiary with optional Substitute Beneficiary",
-    "Type 2 - 100% to one Main Beneficiary with equal shares to multiple Substitute Beneficiaries",
-    "Type 3 - 100% to one Main Beneficiary with specific allocation to multiple Substitute Beneficiaries",
-    "Type 4 - 100% to one Main Beneficiary with Trustee Company",
-    "Type 5 - Equal shares to multiple Main Beneficiaries",
-    "Type 6 - Specific allocation for each Beneficiaries",
-    "Type 7 - 100% to Trustee Company"
-  ];
-  if (!value) return "";
-  return options[value - 1] || formatNumber(value);
 }
 
 function mapCoBrokers(coBrokers: Record<string, unknown>[]) {

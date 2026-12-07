@@ -55,6 +55,12 @@ export interface RelationshipLookupItem {
   RelationshipName: string;
 }
 
+export interface AssetAllocationTypeLookupItem {
+  AssetAllocationTypeID?: number;
+  AssetAllocationCode: string;
+  AssetAllocationName: string;
+}
+
 const merchantId = import.meta.env.VITE_MERCHANT_ID;
 
 export const lookupApi = {
@@ -72,6 +78,17 @@ export const lookupApi = {
     });
     const data = unwrapLookupResponse(response.data);
     return data.BankLists;
+  },
+
+  async getAssetAllocationTypeList() {
+    const response = await apiClient.get<ApiEnvelope<{ AssetAllocationTypeLists: AssetAllocationTypeLookupItem[] }>>("/lookup/asset-allocation-type-list", {
+      params: getMerchantParams()
+    });
+    const items = unwrapLookupResponse(response.data).AssetAllocationTypeLists;
+    if (!Array.isArray(items)) {
+      throw new Error("Unable to load allocation types.");
+    }
+    return items;
   },
 
   async getRankList() {

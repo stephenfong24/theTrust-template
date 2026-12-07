@@ -12,6 +12,12 @@ import { trustApplicationApi, type TrustApplicationDetail, type TrustApplication
 import { trustPlanApi, type TrustProductListItem } from "../api/trustPlanApi";
 import { trustPlanMockData } from "../data/trustPlanMockData";
 import { useAuth } from "../hooks/useAuth";
+import {
+  defaultTrustAllocationType,
+  getTrustAllocationTypeLabel,
+  mapTrustAllocationTypeLabels,
+  parseTrustAllocationType
+} from "../utils/trustAllocationTypes";
 import { notifyError, notifySuccess } from "../services/notificationService";
 import {
   getSubmissionNetworkSnapshotDisplay,
@@ -232,7 +238,7 @@ interface PersonalDetailsDraft {
   minorDistributionToGuardian: boolean;
   minorDistributionByTrustee: boolean;
   minorDistributionReleaseAge: string;
-  beneficiaryAllocationType: string;
+  beneficiaryAllocationType: number;
   allocationMainBeneficiaryId: string;
   allocationSubstituteBeneficiaryId: string;
   allocationSubstituteBeneficiaries: AllocationEntry[];
@@ -256,26 +262,6 @@ interface PersonalDetailsDraft {
   supportingDocumentsConfirmed: boolean;
   coBrokers: CoBrokerEntry[];
 }
-
-const allocationTypeOptions = [
-  "Type 1 - 100% to one Main Beneficiary with optional Substitute Beneficiary",
-  "Type 2 - 100% to one Main Beneficiary with equal shares to multiple Substitute Beneficiaries",
-  "Type 3 - 100% to one Main Beneficiary with specific allocation to multiple Substitute Beneficiaries",
-  "Type 4 - 100% to one Main Beneficiary with Trustee Company",
-  "Type 5 - Equal shares to multiple Main Beneficiaries",
-  "Type 6 - Specific allocation for each Beneficiaries",
-  "Type 7 - 100% to Trustee Company"
-];
-
-const allocationTypes = {
-  type1: allocationTypeOptions[0],
-  type2: allocationTypeOptions[1],
-  type3: allocationTypeOptions[2],
-  type4: allocationTypeOptions[3],
-  type5: allocationTypeOptions[4],
-  type6: allocationTypeOptions[5],
-  type7: allocationTypeOptions[6]
-};
 
 const signingMethodOptions = ["Signature", "Thumbprint"];
 const specialCircumstanceOptions = ["None", "Illiterate", "Blind", "Less proficient in English"];
@@ -375,7 +361,7 @@ const emptyDraft: PersonalDetailsDraft = {
   minorDistributionToGuardian: false,
   minorDistributionByTrustee: false,
   minorDistributionReleaseAge: "",
-  beneficiaryAllocationType: allocationTypes.type1,
+  beneficiaryAllocationType: defaultTrustAllocationType,
   allocationMainBeneficiaryId: "",
   allocationSubstituteBeneficiaryId: "",
   allocationSubstituteBeneficiaries: [createEmptyAllocationEntry()],
@@ -540,6 +526,7 @@ export function TrustApplicationPage() {
   const [isBankLookupReady, setIsBankLookupReady] = useState(false);
   const [relationshipOptions, setRelationshipOptions] = useState<SelectOption[]>(fallbackRelationshipOptions);
   const [specialCircumstanceRelationshipOptions, setSpecialCircumstanceRelationshipOptions] = useState<SelectOption[]>(emptySelectOptions);
+  const [allocationTypeLabels, setAllocationTypeLabels] = useState(new Map<number, string>());
   const [trustPlanOptions, setTrustPlanOptions] = useState<ApplicationTrustPlanOption[]>([]);
   const [applicationNetwork, setApplicationNetwork] = useState<TrustApplicationNetworkInfo | null>(null);
   const [bookingFormDocument, setBookingFormDocument] = useState<TrustApplicationGeneratedDocument | null>(null);
@@ -570,11 +557,12 @@ export function TrustApplicationPage() {
     let mounted = true;
 
     async function loadTrustApplicationLookups() {
-      const [countriesResult, banksResult, relationshipsResult, specialCircumstanceRelationshipsResult, trustProductsResult] = await Promise.allSettled([
+      const [countriesResult, banksResult, relationshipsResult, specialCircumstanceRelationshipsResult, allocationTypesResult, trustProductsResult] = await Promise.allSettled([
         lookupApi.getCountryList(),
         lookupApi.getBankList(),
         lookupApi.getRelationshipList(),
         lookupApi.getSpecialCircumstancesRelationshipList(),
+        lookupApi.getAssetAllocationTypeList(),
         trustPlanApi.getTrustProductList({
           Status: "ACTIVE",
           Page: 1,
@@ -617,6 +605,12 @@ export function TrustApplicationPage() {
       } else {
         notifyError(getLookupErrorMessage(specialCircumstanceRelationshipsResult.reason, "Unable to load special circumstances relationship lookup data."), "trust-application-special-relationship-lookup");
         setSpecialCircumstanceRelationshipOptions(emptySelectOptions);
+      }
+
+      if (allocationTypesResult.status === "fulfilled") {
+        setAllocationTypeLabels(mapTrustAllocationTypeLabels(allocationTypesResult.value));
+      } else {
+        notifyError(getLookupErrorMessage(allocationTypesResult.reason, "Unable to load allocation types."), "trust-application-allocation-type-lookup");
       }
 
       if (trustProductsResult.status === "fulfilled") {
@@ -889,7 +883,7 @@ export function TrustApplicationPage() {
           ) : isBeneficiariesDetails ? (
             <BeneficiariesDetailsStep applicationId={applicationId} draft={draft} countryOptions={countryOptions} nationalityOptions={nationalityOptions} relationshipOptions={relationshipOptions} onChange={setDraft} canShowPayload={canShowPayload} onShowPayload={() => showPayload("beneficiaries-details")} onSaveNext={() => saveDraft("beneficiary-allocations")} isSaving={isSaving} />
           ) : isBeneficiaryAllocations ? (
-            <BeneficiaryAllocationsStep applicationId={applicationId} draft={draft} onChange={setDraft} canShowPayload={canShowPayload} onShowPayload={() => showPayload("beneficiary-allocations")} onSaveNext={() => saveDraft("execution-of-trust-deed")} isSaving={isSaving} />
+            <BeneficiaryAllocationsStep applicationId={applicationId} draft={draft} allocationTypeLabels={allocationTypeLabels} onChange={setDraft} canShowPayload={canShowPayload} onShowPayload={() => showPayload("beneficiary-allocations")} onSaveNext={() => saveDraft("execution-of-trust-deed")} isSaving={isSaving} />
           ) : isExecutionOfTrustDeed ? (
             <ExecutionOfTrustDeedStep applicationId={applicationId} draft={draft} specialCircumstanceRelationshipOptions={specialCircumstanceRelationshipOptions} onChange={setDraft} canShowPayload={canShowPayload} onShowPayload={() => showPayload("execution-of-trust-deed")} onSaveNext={() => saveDraft("supporting-documents")} isSaving={isSaving} />
           ) : isSupportingDocuments ? (
@@ -897,7 +891,7 @@ export function TrustApplicationPage() {
           ) : isCoBroker ? (
             <Navigate to={`/trust/applications/${workflow.trustId ? String(workflow.trustId) : applicationId}/review`} replace />
           ) : isReview ? (
-            <ReviewStep applicationId={applicationId} draft={draft} bankOptions={bankOptions} relationshipOptions={relationshipOptions} specialCircumstanceRelationshipOptions={specialCircumstanceRelationshipOptions} trustPlanOptions={trustPlanOptions} applicationNetwork={applicationNetwork} canShowPayload={canShowPayload} onShowPayload={() => showPayload("review")} onSubmit={submitApplication} isSaving={isSaving} submitDisabled={isReviewSubmitDisabled} />
+            <ReviewStep applicationId={applicationId} draft={draft} allocationTypeLabels={allocationTypeLabels} bankOptions={bankOptions} relationshipOptions={relationshipOptions} specialCircumstanceRelationshipOptions={specialCircumstanceRelationshipOptions} trustPlanOptions={trustPlanOptions} applicationNetwork={applicationNetwork} canShowPayload={canShowPayload} onShowPayload={() => showPayload("review")} onSubmit={submitApplication} isSaving={isSaving} submitDisabled={isReviewSubmitDisabled} />
           ) : (
             null
           )}
@@ -2088,6 +2082,7 @@ function BeneficiariesDetailsStep({
 function BeneficiaryAllocationsStep({
   applicationId,
   draft,
+  allocationTypeLabels,
   onChange,
   canShowPayload,
   onShowPayload,
@@ -2096,6 +2091,7 @@ function BeneficiaryAllocationsStep({
 }: {
   applicationId: string;
   draft: PersonalDetailsDraft;
+  allocationTypeLabels: ReadonlyMap<number, string>;
   onChange: (draft: PersonalDetailsDraft) => void;
   canShowPayload: boolean;
   onShowPayload: () => void;
@@ -2113,13 +2109,21 @@ function BeneficiaryAllocationsStep({
   const substituteEntries = draft.allocationSubstituteBeneficiaries.length ? draft.allocationSubstituteBeneficiaries : [createEmptyAllocationEntry()];
   const mainEntries = draft.allocationMainBeneficiaries.length ? draft.allocationMainBeneficiaries : [createEmptyAllocationEntry()];
   const [removeAllocationTarget, setRemoveAllocationTarget] = useState<AllocationRemoveTarget | null>(null);
-  const isType1 = draft.beneficiaryAllocationType === allocationTypes.type1;
-  const isType2 = draft.beneficiaryAllocationType === allocationTypes.type2;
-  const isType3 = draft.beneficiaryAllocationType === allocationTypes.type3;
-  const isType4 = draft.beneficiaryAllocationType === allocationTypes.type4;
-  const isType5 = draft.beneficiaryAllocationType === allocationTypes.type5;
-  const isType6 = draft.beneficiaryAllocationType === allocationTypes.type6;
-  const isType7 = draft.beneficiaryAllocationType === allocationTypes.type7;
+  const allocationTypeOptions = Array.from(allocationTypeLabels, ([type, label]) => ({ value: String(type), label }));
+  const selectedType = draft.beneficiaryAllocationType;
+  if (!allocationTypeLabels.has(selectedType)) {
+    allocationTypeOptions.unshift({
+      value: String(selectedType),
+      label: getTrustAllocationTypeLabel(selectedType, allocationTypeLabels)
+    });
+  }
+  const isType1 = draft.beneficiaryAllocationType === 1;
+  const isType2 = draft.beneficiaryAllocationType === 2;
+  const isType3 = draft.beneficiaryAllocationType === 3;
+  const isType4 = draft.beneficiaryAllocationType === 4;
+  const isType5 = draft.beneficiaryAllocationType === 5;
+  const isType6 = draft.beneficiaryAllocationType === 6;
+  const isType7 = draft.beneficiaryAllocationType === 7;
   const type5Entries = useMemo(() => createType5AllocationEntries(beneficiaries), [beneficiaries]);
   const type6Entries = useMemo(() => createType6AllocationEntries(beneficiaries, draft.allocationMainBeneficiaries), [beneficiaries, draft.allocationMainBeneficiaries]);
   const activeEntries = isType5 ? type5Entries : isType6 ? type6Entries : substituteEntries;
@@ -2178,16 +2182,12 @@ function BeneficiaryAllocationsStep({
         >
           <div className="grid gap-5 xl:grid-cols-[minmax(320px,0.8fr)_1fr]">
             <div className="space-y-4 rounded-lg border border-line bg-soft p-4">
-              <SelectInput
+              <SelectOptionInput
                 label="Allocation Type"
-                value={draft.beneficiaryAllocationType}
+                value={String(selectedType)}
                 options={allocationTypeOptions}
-                onChange={(value) => update("beneficiaryAllocationType", value)}
+                onChange={(value) => update("beneficiaryAllocationType", Number(value))}
               />
-              <div className="rounded-lg border border-brandGold/35 bg-white p-4">
-                <div className="text-xs font-semibold uppercase tracking-wide text-textSecondary">Selected Structure</div>
-                <p className="mt-2 text-sm font-semibold leading-6 text-textPrimary">{allocationDescription(draft.beneficiaryAllocationType)}</p>
-              </div>
               {isType3 || isType6 ? (
                 <div className={Math.abs(allocationTotal - 100) < 0.01 ? "rounded-lg border border-green-200 bg-green-50 p-4" : "rounded-lg border border-brandGold/35 bg-[#FFFBEB] p-4"}>
                   <div className="text-xs font-semibold uppercase tracking-wide text-textSecondary">Total Allocation</div>
@@ -2430,16 +2430,6 @@ function Type6AllocationTable({
       </div>
     </div>
   );
-}
-
-function allocationDescription(type: string) {
-  if (type === allocationTypes.type2) return "One main beneficiary receives 100%; multiple substitute beneficiaries share equally if the main beneficiary cannot receive.";
-  if (type === allocationTypes.type3) return "One main beneficiary receives 100%; substitute beneficiaries receive specific percentage allocations if needed.";
-  if (type === allocationTypes.type4) return "One main beneficiary receives 100%, with Trustee Company named as the substitute.";
-  if (type === allocationTypes.type5) return "Multiple main beneficiaries share the trust asset equally.";
-  if (type === allocationTypes.type6) return "Multiple main beneficiaries receive specific percentage allocations.";
-  if (type === allocationTypes.type7) return "Trustee Company receives 100% of the trust asset allocation.";
-  return "One main beneficiary receives 100%; a substitute beneficiary can be named when required.";
 }
 
 function ExecutionOfTrustDeedStep({
@@ -2988,6 +2978,7 @@ function CoBrokerStep({
 function ReviewStep({
   applicationId,
   draft,
+  allocationTypeLabels,
   bankOptions,
   relationshipOptions,
   specialCircumstanceRelationshipOptions,
@@ -3001,6 +2992,7 @@ function ReviewStep({
 }: {
   applicationId: string;
   draft: PersonalDetailsDraft;
+  allocationTypeLabels: ReadonlyMap<number, string>;
   bankOptions: SelectOption[];
   relationshipOptions: SelectOption[];
   specialCircumstanceRelationshipOptions: SelectOption[];
@@ -3051,7 +3043,7 @@ function ReviewStep({
                 <SummaryRow label="Trust Asset Amount" value={draft.trustAssetAmount ? `RM ${Number(draft.trustAssetAmount).toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ""} />
                 <SummaryRow label="Beneficiaries" value={String(beneficiaries.length)} />
                 <div className="lg:col-span-2">
-                  <SummaryRow label="Allocation Type" value={draft.beneficiaryAllocationType} />
+                  <SummaryRow label="Allocation Type" value={getTrustAllocationTypeLabel(draft.beneficiaryAllocationType, allocationTypeLabels)} />
                 </div>
               </div>
             </div>
@@ -3168,7 +3160,7 @@ function ReviewStep({
         <Section title="Beneficiary Allocations">
           <div className="grid gap-4 lg:grid-cols-2">
             <ReviewCard title="Allocation Method">
-              <SummaryRow label="Type" value={draft.beneficiaryAllocationType} />
+              <SummaryRow label="Type" value={getTrustAllocationTypeLabel(draft.beneficiaryAllocationType, allocationTypeLabels)} />
               <SummaryRow label="Main Beneficiary" value={getBeneficiaryName(beneficiaries, draft.allocationMainBeneficiaryId)} />
               <SummaryRow label="Substitute Beneficiary" value={getBeneficiaryName(beneficiaries, draft.allocationSubstituteBeneficiaryId) || "Not appointed"} />
             </ReviewCard>
@@ -3524,9 +3516,9 @@ function SummaryRow({ label, value }: { label: string; value?: string }) {
 }
 
 function AllocationSummaryRows({ draft, beneficiaries }: { draft: PersonalDetailsDraft; beneficiaries: BeneficiaryDraft[] }) {
-  const isSubstituteList = draft.beneficiaryAllocationType === allocationTypes.type2 || draft.beneficiaryAllocationType === allocationTypes.type3;
-  const isType5 = draft.beneficiaryAllocationType === allocationTypes.type5;
-  const isType6 = draft.beneficiaryAllocationType === allocationTypes.type6;
+  const isSubstituteList = draft.beneficiaryAllocationType === 2 || draft.beneficiaryAllocationType === 3;
+  const isType5 = draft.beneficiaryAllocationType === 5;
+  const isType6 = draft.beneficiaryAllocationType === 6;
   const isMainList = isType5 || isType6;
   const entries = isType5
     ? createType5AllocationEntries(beneficiaries)
@@ -3536,7 +3528,7 @@ function AllocationSummaryRows({ draft, beneficiaries }: { draft: PersonalDetail
         ? draft.allocationSubstituteBeneficiaries
         : [];
 
-  if (draft.beneficiaryAllocationType === allocationTypes.type7) return <SummaryRow label="Trustee Company" value="100% to CNB Amanah Berhad" />;
+  if (draft.beneficiaryAllocationType === 7) return <SummaryRow label="Trustee Company" value="100% to CNB Amanah Berhad" />;
   if (!entries.length) return <SummaryRow label="Rows" value="No dynamic allocation rows" />;
 
   return (
@@ -3860,7 +3852,7 @@ function buildTrustApplicationStepPayload(
     case "beneficiary-allocations":
       return {
         TrustID: trustId ?? 0,
-        AllocationType: getAllocationTypeNumber(draft.beneficiaryAllocationType),
+        AllocationType: draft.beneficiaryAllocationType,
         MainBeneficiaries: getMainAllocationPayload(draft),
         SubstituteBeneficiaries: getSubstituteAllocationPayload(draft)
       };
@@ -4004,7 +3996,7 @@ function mapStep4ToDraft(step?: Record<string, unknown> | null): Partial<Persona
   const main = asArray(step.MainBeneficiaries).map(mapAllocationToDraft);
   const substitute = asArray(step.SubstituteBeneficiaries).map(mapAllocationToDraft);
   return {
-    beneficiaryAllocationType: allocationTypeOptions[Math.max(0, Number(step.AllocationType ?? 1) - 1)] ?? allocationTypes.type1,
+    beneficiaryAllocationType: parseTrustAllocationType(step.AllocationType) ?? defaultTrustAllocationType,
     allocationMainBeneficiaryId: main[0]?.beneficiaryId ?? "",
     allocationSubstituteBeneficiaryId: substitute[0]?.beneficiaryId ?? "",
     allocationMainBeneficiaries: main.length ? main : emptyDraft.allocationMainBeneficiaries,
@@ -4103,26 +4095,26 @@ function areAllocationEntriesEqual(left: AllocationEntry[], right: AllocationEnt
 }
 
 function getMainAllocationPayload(draft: PersonalDetailsDraft) {
-  if (draft.beneficiaryAllocationType === allocationTypes.type1 || draft.beneficiaryAllocationType === allocationTypes.type2 || draft.beneficiaryAllocationType === allocationTypes.type3 || draft.beneficiaryAllocationType === allocationTypes.type4) {
+  if (draft.beneficiaryAllocationType === 1 || draft.beneficiaryAllocationType === 2 || draft.beneficiaryAllocationType === 3 || draft.beneficiaryAllocationType === 4) {
     return [createAllocationPayloadEntry(draft.allocationMainBeneficiaryId, "100", false)];
   }
-  if (draft.beneficiaryAllocationType === allocationTypes.type5) {
+  if (draft.beneficiaryAllocationType === 5) {
     return createType5AllocationEntries(draft.beneficiaries).map((entry) => createAllocationPayloadEntry(entry.beneficiaryId, entry.percentage, false));
   }
-  if (draft.beneficiaryAllocationType === allocationTypes.type6) {
+  if (draft.beneficiaryAllocationType === 6) {
     return createType6AllocationEntries(draft.beneficiaries, draft.allocationMainBeneficiaries).map((entry) => createAllocationPayloadEntry(entry.beneficiaryId, entry.percentage, true));
   }
   return [];
 }
 
 function getSubstituteAllocationPayload(draft: PersonalDetailsDraft) {
-  if (draft.beneficiaryAllocationType === allocationTypes.type1) {
+  if (draft.beneficiaryAllocationType === 1) {
     return draft.allocationSubstituteBeneficiaryId ? [createAllocationPayloadEntry(draft.allocationSubstituteBeneficiaryId, "100", false)] : [];
   }
-  if (draft.beneficiaryAllocationType === allocationTypes.type2) {
+  if (draft.beneficiaryAllocationType === 2) {
     return draft.allocationSubstituteBeneficiaries.map((entry) => createAllocationPayloadEntry(entry.beneficiaryId, entry.percentage, false));
   }
-  if (draft.beneficiaryAllocationType === allocationTypes.type3) {
+  if (draft.beneficiaryAllocationType === 3) {
     return draft.allocationSubstituteBeneficiaries.map((entry) => createAllocationPayloadEntry(entry.beneficiaryId, entry.percentage, true));
   }
   return [];
@@ -4172,11 +4164,6 @@ function mapAllocationToDraft(allocation: Record<string, unknown>): AllocationEn
     beneficiaryId: asString(allocation.BeneficiaryID),
     percentage: asNumberString(allocation.AllocationPercentage)
   };
-}
-
-function getAllocationTypeNumber(type: string) {
-  const index = allocationTypeOptions.findIndex((option) => option === type);
-  return index >= 0 ? index + 1 : 0;
 }
 
 function parseTrustApplicationId(applicationId: string) {
@@ -4617,7 +4604,7 @@ function normalizeDraft(draft: PersonalDetailsDraft): PersonalDetailsDraft {
     minorDistributionToGuardian: hasMinorDistribution ? Boolean(draft.minorDistributionToGuardian) : false,
     minorDistributionByTrustee: hasMinorDistribution ? Boolean(draft.minorDistributionByTrustee) : false,
     minorDistributionReleaseAge: hasMinorDistribution ? draft.minorDistributionReleaseAge || "" : "",
-    beneficiaryAllocationType: draft.beneficiaryAllocationType || allocationTypes.type1,
+    beneficiaryAllocationType: parseTrustAllocationType(draft.beneficiaryAllocationType) ?? defaultTrustAllocationType,
     allocationMainBeneficiaryId: draft.allocationMainBeneficiaryId || "",
     allocationSubstituteBeneficiaryId: draft.allocationSubstituteBeneficiaryId || "",
     allocationSubstituteBeneficiaries: substituteBeneficiaries.map((entry) => {

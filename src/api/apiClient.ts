@@ -6,6 +6,7 @@ declare module "axios" {
   export interface AxiosRequestConfig {
     skipGlobalLoading?: boolean;
     skipInFlightDedupe?: boolean;
+    anonymous?: boolean;
   }
 }
 
@@ -103,7 +104,7 @@ apiClient.interceptors.request.use(async (config) => {
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
-});
+}, undefined, { runWhen: (config) => !config.anonymous });
 
 apiClient.interceptors.response.use(
   (response) => {
@@ -119,7 +120,7 @@ apiClient.interceptors.response.use(
 
     const apiError = normalizeApiError(error);
 
-    if (apiError.isAuthSessionError) handleAuthSessionError();
+    if (apiError.isAuthSessionError && !error.config?.anonymous) handleAuthSessionError();
 
     return Promise.reject(apiError);
   }

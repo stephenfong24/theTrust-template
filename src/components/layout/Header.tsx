@@ -1,11 +1,16 @@
-import { ChevronRight, KeyRound, LogOut, Menu, PanelLeftClose, PanelLeftOpen, UserRound } from "lucide-react";
+import { ArrowLeftRight, ChevronRight, KeyRound, LogOut, Menu, PanelLeftClose, PanelLeftOpen, UserRound } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, matchPath, useLocation, useNavigate } from "react-router-dom";
 import { navigation } from "../../config/navigation";
 import { roles } from "../../config/roles";
 import { useAuth } from "../../hooks/useAuth";
 import { notifySuccess } from "../../services/notificationService";
+import { createSsoRedirectUrl } from "../../services/ssoService";
 import { UserAvatar } from "../common/UserAvatar";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle
+} from "../ui/alert-dialog";
 
 // Reuse the configured app title, excluding environment prefixes such as "Staging:".
 const portalName = /\btheWill\b/i.test(import.meta.env.VITE_APP_TITLE ?? "") ? "theWill" : "theTrust";
@@ -53,7 +58,15 @@ export function Header({
   const navigate = useNavigate();
   const location = useLocation();
   const [profileOpen, setProfileOpen] = useState(false);
+  const [switchOpen, setSwitchOpen] = useState(false);
+  const [switchPending, setSwitchPending] = useState(false);
+  const [switchFailed, setSwitchFailed] = useState(false);
+  const switchInFlight = useRef(false);
   const profileMenuRef = useRef<HTMLDetailsElement>(null);
+  const ssoEnabled = import.meta.env.VITE_ENABLE_SSO_SWITCH === "true";
+  const hasWillMembership = (session?.referenceCodes ?? session?.ReferenceCodes)?.some(({ Type }) => Type === "W") ?? false;
+  const isAgent = session?.role === "AG";
+  const canSwitch = ssoEnabled && (isAgent || (hasWillMembership && session?.access?.WillAccess === true));
   const page = pageTitles.find(({ path }) => matchPath(path, location.pathname))?.label
     ?? pageTitles
       .filter(({ path }) => matchPath({ path, end: false }, location.pathname))
@@ -83,6 +96,21 @@ export function Header({
     navigate("/login", { replace: true });
   };
 
+  const handleSwitch = async () => {
+    if (!canSwitch || switchInFlight.current) return;
+    switchInFlight.current = true;
+    setSwitchPending(true);
+    setSwitchFailed(false);
+    try {
+      const { url } = await createSsoRedirectUrl();
+      window.location.replace(url.href);
+    } catch {
+      setSwitchFailed(true);
+      switchInFlight.current = false;
+      setSwitchPending(false);
+    }
+  };
+
   return (
     <header className="sticky top-0 z-20 flex h-16 items-center gap-3 border-b border-line bg-white px-4">
       <button onClick={onToggleMobile} className="shrink-0 rounded-lg p-2 text-textSecondary hover:bg-gray-100 lg:hidden" aria-label="Open navigation">
@@ -100,6 +128,24 @@ export function Header({
           <li aria-current="page" className="min-w-0 truncate" title={page}>{page}</li>
         </ol>
       </nav>
+      {canSwitch ? (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              setProfileOpen(false);
+              setSwitchFailed(false);
+              setSwitchOpen(true);
+            }}
+            disabled={switchPending}
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] border border-slate-200 bg-white px-2 py-1.5 text-sm font-medium text-textPrimary hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 sm:px-3"
+          >
+            <ArrowLeftRight aria-hidden="true" className="h-4 w-4 shrink-0" />
+            theWill
+          </button>
+          <span aria-hidden="true" className="h-6 w-px shrink-0 bg-line" />
+        </>
+      ) : null}
       {session ? (
         <details ref={profileMenuRef} className="relative shrink-0" open={profileOpen} onToggle={(event) => setProfileOpen(event.currentTarget.open)}>
           <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-2 py-1 hover:bg-gray-100">
@@ -117,6 +163,35 @@ export function Header({
             </button>
           </div>
         </details>
+      ) : null}
+      {canSwitch ? (
+        <AlertDialog open={switchOpen} onOpenChange={(open) => { if (!switchInFlight.current) setSwitchOpen(open); }}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Switch to theWill?</AlertDialogTitle>
+              <AlertDialogDescription>
+                {hasWillMembership
+                  ? "You will be redirected to theWill using your existing account. Your current theTrust session will end."
+                  : "You will be redirected to theWill advisor registration page. Your current theTrust session will remain active."}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            {switchFailed ? (
+              <p role="alert" className="text-sm text-red-700">Unable to switch to theWill. Check your access and try again.</p>
+            ) : null}
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={switchPending}>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                disabled={switchPending}
+                onClick={(event) => {
+                  event.preventDefault();
+                  void handleSwitch();
+                }}
+              >
+                {switchPending ? "Switching…" : "Switch Platform"}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       ) : null}
     </header>
   );

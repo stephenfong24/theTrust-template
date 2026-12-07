@@ -1,4 +1,5 @@
 import apiClient, { withJsonContentType } from "./apiClient";
+import type { LoginResponse } from "../services/authService";
 
 export interface LoginRequest {
   Username: string;
@@ -6,6 +7,26 @@ export interface LoginRequest {
   MerchantID: string;
   RememberMe: boolean;
   TurnstileToken: string;
+}
+
+interface SsoExchangeCreateResponse {
+  Status?: number;
+  Data?: {
+    SwitchAction: "SSO" | "SIGNUP_REQUIRED";
+    ExchangeID: string | null;
+    ExchangeCode: string | null;
+    TargetPlatformType: string;
+    TargetUrl: string | null;
+    ExpiresAtUtc: string | null;
+    SignupUrl: string | null;
+    ReferralCode: string | null;
+  };
+}
+
+export interface SsoExchangeRedeemRequest {
+  ExchangeID: string;
+  ExchangeCode: string;
+  CodeVerifier: string;
 }
 
 export const authApi = {
@@ -16,6 +37,17 @@ export const authApi = {
 
   async logout() {
     const response = await apiClient.post("/auth/logout");
+    return response.data;
+  },
+
+  async createSsoExchange(codeChallenge: string) {
+    const data = { TargetPlatformType: "W", CodeChallenge: codeChallenge, CodeChallengeMethod: "S256" };
+    const response = await apiClient.post<SsoExchangeCreateResponse>("/auth/sso/exchange/create", data, withJsonContentType(data, { skipGlobalLoading: true }));
+    return response.data;
+  },
+
+  async redeemSsoExchange(data: SsoExchangeRedeemRequest) {
+    const response = await apiClient.post<LoginResponse>("/auth/sso/exchange/redeem", data, withJsonContentType(data, { anonymous: true }));
     return response.data;
   },
 

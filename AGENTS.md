@@ -1194,6 +1194,10 @@ Security:
 
 # 37. Change Log for AI Context
 
+## 2026-11-26
+
+- theTrust can create a PKCE S256 exchange for theWill from the profile menu when `VITE_ENABLE_SSO_SWITCH=true` and login returns both access flags. The app checks the API-provided callback against the exact `VITE_SSO_WILL_ORIGIN`. The public `/sso/callback` route accepts a URL-encoded fragment with `ExchangeID`, `ExchangeCode`, and `CodeVerifier`, removes it before redeeming, and saves the destination session in `localStorage` so new tabs on the same origin can restore it. The stored SSO session omits `RememberMeToken`. Each API deployment determines its own platform. Both portal deployments need secure browser contexts for Web Crypto. Before rollout, verify that deployed API audit logs redact `ExchangeCode`, `CodeChallenge`, and `CodeVerifier`. The reference masking helper omits those fields.
+
 ## 2026-11-12
 
 - Decision modal keeps Rejected visible but enables it only for `PENDING_PAYMENT_APPROVAL`. If the current application status changes, an invalid Rejected selection and its pending confirmation are cleared; the final submit handler also guards against stale rejection. Other decision options retain their existing transitions. Frontend only; reference files remain unchanged.

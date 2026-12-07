@@ -4,7 +4,7 @@ import { getAuthToken, getSession, getSessionToken, saveSession, sessionKey, sig
 
 export { getAuthToken, getSession, getSessionToken, sessionKey, signOut };
 
-interface LoginResponse {
+export interface LoginResponse {
   Status?: number;
   Message?: string;
   Data?: LoginResponseData;
@@ -27,6 +27,7 @@ interface LoginResponseData {
   ReferenceCodes?: LocalSession["ReferenceCodes"];
   Redirects?: LocalSession["Redirects"];
   RedirectRecords?: LocalSession["RedirectRecords"];
+  Access?: LocalSession["access"];
 }
 
 const knownAccounts: Record<string, { userId: string; role: RoleId; name: string }> = {
@@ -60,15 +61,35 @@ export async function signIn(username: string, password: string, rememberMe: boo
     throw new Error(response.Message ?? "Invalid login response.");
   }
 
-  const session = mapLoginResponseToSession(data, normalizedUsername, rememberMe);
+  const session = mapLoginResponseToSession(data, rememberMe, normalizedUsername);
   await saveSession(session);
   return session;
 }
 
-function mapLoginResponseToSession(data: LoginResponseData, fallbackUsername: string, rememberMe: boolean): LocalSession {
-  const username = data.UserName ?? data.Username ?? fallbackUsername;
-  const knownAccount = knownAccounts[username.trim().toLowerCase()];
-  const role = normalizeRole(data.Role, username);
+export function mapSsoLoginResponse(response: LoginResponse): LocalSession {
+  const data = response?.Data;
+  const userId = data?.UserId ?? data?.UserID;
+  const name = data?.DisplayName ?? data?.Name;
+  const validUserId = typeof userId === "number"
+    ? Number.isSafeInteger(userId) && userId > 0
+    : typeof userId === "string" && /^[1-9]\d*$/.test(userId);
+
+  if (response?.Status !== 0 || !data || !validUserId || !isNonBlank(data.Token) ||
+      !isNonBlank(name) || !isNonBlank(data.Email)) {
+    throw new Error("Invalid SSO login response.");
+  }
+
+  return mapLoginResponseToSession({ ...data, RememberMeToken: undefined }, true);
+}
+
+function isNonBlank(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function mapLoginResponseToSession(data: LoginResponseData, rememberMe: boolean, fallbackUsername?: string): LocalSession {
+  const username = data.UserName ?? data.Username ?? fallbackUsername ?? "";
+  const knownAccount = fallbackUsername === undefined ? undefined : knownAccounts[username.trim().toLowerCase()];
+  const role = normalizeRole(data.Role, knownAccount?.role);
 
   return {
     userId: String(data.UserId ?? data.UserID ?? knownAccount?.userId ?? ""),
@@ -88,17 +109,17 @@ function mapLoginResponseToSession(data: LoginResponseData, fallbackUsername: st
     ReferenceCodes: Array.isArray(data.ReferenceCodes) ? data.ReferenceCodes : [],
     redirects: data.Redirects ?? data.RedirectRecords,
     Redirects: data.Redirects ?? data.RedirectRecords,
-    RedirectRecords: data.RedirectRecords ?? data.Redirects
+    RedirectRecords: data.RedirectRecords ?? data.Redirects,
+    access: data.Access
   };
 }
 
-function normalizeRole(role: string | undefined, username: string): RoleId {
+function normalizeRole(role: string | undefined, fallbackRole?: RoleId): RoleId {
   if (role === "SA" || role === "AD" || role === "OP" || role === "AC" || role === "AG") {
     return role;
   }
 
-  const knownAccount = knownAccounts[username.trim().toLowerCase()];
-  if (knownAccount) return knownAccount.role;
+  if (fallbackRole) return fallbackRole;
 
   throw new Error("Unsupported account role.");
 }
