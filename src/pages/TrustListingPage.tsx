@@ -4105,7 +4105,7 @@ function SectionedInfoGrid({ sections, columns = 2 }: { sections: ViewInfoSectio
   );
 }
 
-function mapTrustApplicationViewDetail(detail: TrustApplicationDetail, record: TrustApplicationListItem, bankDescriptions: Map<string, string>, allocationTypeLabels: ReadonlyMap<number, string>): ViewDetail {
+export function mapTrustApplicationViewDetail(detail: TrustApplicationDetail, record: TrustApplicationListItem, bankDescriptions: Map<string, string>, allocationTypeLabels: ReadonlyMap<number, string>): ViewDetail {
   const step1 = asRecord(detail.Step1);
   const step2 = asRecord(detail.Step2);
   const step3 = asRecord(detail.Step3);
@@ -4191,7 +4191,12 @@ function mapTrustApplicationViewDetail(detail: TrustApplicationDetail, record: T
     { label: "Description", value: getString(trustPlan, "ProductDescription") },
     { label: "Fund Management Period", value: formatPeriod(getNumber(trustPlan, "FundManagementPeriod"), getString(trustPlan, "FundManagementPeriodUnit")) },
     { label: "Minimum Placement", value: formatNullableCurrency(getNumber(trustPlan, "MinimumPlacement")) },
-    { label: "Maximum Placement", value: formatNullableCurrency(getNumber(trustPlan, "MaximumPlacement")) }
+    { label: "Maximum Placement", value: trustPlan?.MaximumPlacement === null ? "No Maximum" : formatNullableCurrency(getNumber(trustPlan, "MaximumPlacement")) },
+    { label: "Placement Increment", value: formatNullableCurrency(getNumber(trustPlan, "PlacementIncrement")) },
+    { label: "Return Method", value: trustPlan?.ReturnMethod === "INVESTMENT_PERIOD_TIER_RATE" ? "Investment + Period Tier Rate" : formatCodeLabel(getString(trustPlan, "ReturnMethod")) },
+    { label: "Payout Frequency", value: formatCodeLabel(getString(trustPlan, "PayoutFrequency")) },
+    { label: "Calculation Start", value: formatCodeLabel(getString(trustPlan, "CalculationStart")) },
+    { label: "Allow Dividend Redeposit", value: typeof trustPlan?.AllowDividendRedeposit === "boolean" ? (trustPlan.AllowDividendRedeposit ? "Yes" : "No") : "" }
   ]);
   const withdrawalInfo = mapWithdrawalInfo(asRecord(detail), payment, trustPlan, trustAssetAmount);
 

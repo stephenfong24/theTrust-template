@@ -23,6 +23,7 @@ import { useAuth } from "../hooks/useAuth";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 import { notifyError, notifySuccess } from "../services/notificationService";
 import type { RoleId } from "../types";
+import { formatSubmissionNetworkLabel } from "../utils/trustApplicationNetwork";
 
 const allFilter = "ALL";
 const pageSizeOptions = [10, 20, 50, 100];
@@ -333,9 +334,22 @@ function CommissionRecordRow({ record, rowNumber, canProcessCommission, onView, 
     <tr className="align-top transition hover:bg-gray-50">
       <TableCell className="w-16 font-semibold text-textSecondary">{rowNumber}</TableCell>
       <TableCell><CommissionCell record={record} /></TableCell>
-      <TableCell><TwoLine primary={<strong className="font-bold">{record.ProductCategory || "-"} / {record.TrustNo || "-"}</strong>} secondary={record.Settlor?.FullName || "-"} tertiary={record.Settlor?.IdentityNo || record.ProductCode || "-"} /></TableCell>
+      <TableCell>
+        <TwoLine
+          primary={
+            <span className="flex items-center gap-2">
+              <strong className="truncate font-bold">{record.ProductCategory || "-"} / {record.TrustNo || "-"}</strong>
+              {record.NetworkType === "V" || record.NetworkType === "W" ? (
+                <TableBadge tone="method">{record.NetworkType} Code</TableBadge>
+              ) : null}
+            </span>
+          }
+          secondary={record.Settlor?.FullName || "-"}
+          tertiary={record.Settlor?.IdentityNo || record.ProductCode || "-"}
+        />
+      </TableCell>
       <TableCell><AgentCell agent={record.SellingAgent} /></TableCell>
-      <TableCell><AgentCell agent={record.RecipientAgent} badge={record.RecipientRankCode || undefined} /></TableCell>
+      <TableCell><AgentCell agent={record.RecipientAgent} badge={record.RecipientActualRankCode?.trim() || record.RecipientRankCode || undefined} /></TableCell>
       <TableCell>
         <div className="min-w-0 whitespace-nowrap">
           <div className="text-sm font-semibold leading-5 text-textPrimary">{formatCurrency(record.CommissionAmount)}</div>
@@ -435,7 +449,6 @@ function CommissionDetailDrawer({ record, onClose }: { record: TrustCommissionLi
   const current = detail ?? record;
   const batch = detail?.Batch;
   const application = detail?.Application;
-  const bank = detail?.RecipientBank;
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/45" role="dialog" aria-modal="true">
@@ -464,7 +477,7 @@ function CommissionDetailDrawer({ record, onClose }: { record: TrustCommissionLi
               </div>
 
               <DrawerSection title="Trust & Settlor" icon={FileText}>
-                <KeyValueGrid items={[["Trust ID", application?.TrustNo || current.TrustNo || "-"], ["Product Category", application?.ProductCategory || current.ProductCategory || record.ProductCategory], ["Application Status", application?.ApplicationStatus], ["Completed At", formatDateTime(application?.CompletedAt)], ["Settlor Name", current.Settlor?.FullName], ["Settlor Identity", formatJoined([current.Settlor?.IdentityType, current.Settlor?.IdentityNo])], ["Settlor Email", current.Settlor?.Email], ["Settlor Contact", current.Settlor?.ContactNo]]} />
+                <KeyValueGrid nowrapLabels items={[["Trust ID", application?.TrustNo || current.TrustNo || "-"], ["Product Category", application?.ProductCategory || current.ProductCategory || record.ProductCategory], ["Submission Network", formatSubmissionNetworkLabel({ networkType: current.NetworkType }) || "—"], ["Application Status", application?.ApplicationStatus], ["Completed At", formatDateTime(application?.CompletedAt)], ["Settlor Name", current.Settlor?.FullName], ["Settlor Identity", formatJoined([current.Settlor?.IdentityType, current.Settlor?.IdentityNo])], ["Settlor Email", current.Settlor?.Email], ["Settlor Contact", current.Settlor?.ContactNo]]} />
               </DrawerSection>
 
               <DrawerSection title="Agents" icon={UsersRound}>
@@ -475,14 +488,32 @@ function CommissionDetailDrawer({ record, onClose }: { record: TrustCommissionLi
               </DrawerSection>
 
               <DrawerSection title="Calculation" icon={Coins}>
-                <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(280px,0.9fr)]">
-                  <KeyValueGrid columns="md:grid-cols-1" items={[["Method", formatDatabaseDisplayValue(current.CommissionMethod)], ["Type", formatCommissionType(current.CommissionType)], ["Required Rank", current.RequiredRankCode], ["Recipient Rank", current.RecipientRankCode], ["Network Level", current.NetworkLevel], ["Compressed", current.IsCompressed ? `Yes (${current.CompressedLevels})` : "No"], ["Period", formatDatabaseDisplayValue(current.CommissionPeriod)], ["Basis", formatDatabaseDisplayValue(current.CalculationBasis)]]} />
+                <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_minmax(280px,0.9fr)]">
+                  <dl className="grid grid-cols-1 gap-x-3 gap-y-2 text-sm leading-6 sm:grid-cols-[max-content_minmax(0,1fr)] sm:[&>div]:contents">
+                    <CalculationField label="Method">{formatDatabaseDisplayValue(current.CommissionMethod)}</CalculationField>
+                    <CalculationField label="Type">{formatCommissionType(current.CommissionType)}</CalculationField>
+                    <CalculationField label="Required Tier">
+                      <RankValue name={detail?.RequiredRankName} code={current.RequiredRankCode} />
+                    </CalculationField>
+                    <CalculationField label="Recipient Trust Rank">
+                      <RankValue name={detail?.RecipientRankName} code={current.RecipientRankCode} />
+                    </CalculationField>
+                    <CalculationField label="Actual Agent Rank">
+                      <RankValue name={current.RecipientActualRankName} code={current.RecipientActualRankCode} />
+                    </CalculationField>
+                  </dl>
                   <CalculationCard items={[["Placement Amount", formatCurrency(current.PlacementAmount)], ["Commission Rate", formatRate(current.CommissionRate)]]} totalLabel="Commission Amount" totalValue={formatCurrency(current.CommissionAmount)} />
                 </div>
+                <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-2 border-t border-line pt-3 text-sm leading-6 md:grid-cols-4">
+                  <CalculationField label="Network Level">{current.NetworkLevel || "-"}</CalculationField>
+                  <CalculationField label="Compressed">{current.IsCompressed ? `Yes (${current.CompressedLevels})` : "No"}</CalculationField>
+                  <CalculationField label="Period">{formatDatabaseDisplayValue(current.CommissionPeriod)}</CalculationField>
+                  <CalculationField label="Calculation Basis">{formatDatabaseDisplayValue(current.CalculationBasis)}</CalculationField>
+                </dl>
               </DrawerSection>
 
               <DrawerSection title="Recipient Bank" icon={Landmark}>
-                <KeyValueGrid items={[["Bank Name", bank?.BankNameDetail], ["Account Name", bank?.AccountName], ["Account Number", bank?.AccountNumber], ["Bank Branch", bank?.BankBranch], ["SWIFT Code", bank?.SwiftCode], ["IBAN", bank?.IBAN], ["Bank Country", bank?.BankCountry]]} />
+                <RecipientBankDetails detail={detail} />
               </DrawerSection>
 
               <DrawerSection title="Status" icon={Flag}>
@@ -806,6 +837,61 @@ function HeroMetric({ icon: Icon, label, value, subValue, valueClassName = "text
   );
 }
 
+function RecipientBankDetails({ detail }: { detail: TrustCommissionDetail | null }) {
+  const source = detail?.BankInformationSource;
+  const bank = detail?.RecipientBank;
+  const metadata: Array<[string, string]> = [];
+  let explanation = "";
+
+  switch (source) {
+    case "CURRENT_BANK":
+      metadata.push(["Bank Information Source", "Current Registered Bank"]);
+      explanation = "Bank information reflects the recipient's currently registered bank account.";
+      break;
+    case "PAYMENT_CONFIRMATION":
+      metadata.push(["Bank Information Source", "Bank Details at Payment Confirmation"]);
+      explanation = "Bank information was saved when this commission was marked as paid.";
+      break;
+    case "LEGACY_MIGRATION":
+      metadata.push(["Bank Information Source", "Historical Bank Record (Migrated)"]);
+      explanation = "Bank details were reconstructed during migration and may not represent the account originally used for payment.";
+      break;
+    case "MISSING_SNAPSHOT":
+      metadata.push(["Bank Information Source", "Payment Bank Record Unavailable"]);
+      explanation = "Payment bank record is unavailable.";
+      break;
+  }
+
+  if (source === "PAYMENT_CONFIRMATION" || source === "LEGACY_MIGRATION") {
+    const merchant = detail?.BankMerchantID;
+    metadata.push(["Bank Network", merchant === "814152" ? "theTrust (V)" : merchant === "378459" ? "theWill (W)" : "—"]);
+    if (detail?.BankSnapshotCapturedAt) metadata.push(["Snapshot Captured At", formatDateTime(detail.BankSnapshotCapturedAt)]);
+  }
+
+  return (
+    <div className="space-y-3">
+      {metadata.length > 0 && (
+        <dl className="grid grid-cols-1 gap-x-3 gap-y-2 text-sm leading-6 sm:grid-cols-[max-content_minmax(0,1fr)]">
+          {metadata.map(([label, value]) => (
+            <div key={label} className="sm:contents">
+              <dt className="whitespace-nowrap text-textSecondary">{label}</dt>
+              <dd className="min-w-0 break-words font-semibold text-textPrimary">{value || "-"}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {explanation && <p className="rounded-lg bg-[#FFF8E1] p-3 text-sm text-[#8A650F]">{explanation}</p>}
+      {source !== "MISSING_SNAPSHOT" && (
+        <KeyValueGrid items={[
+          ["Bank Name", bank?.BankNameDetail],
+          ["Account Holder", bank?.AccountName],
+          ["Account Number", bank?.AccountNumber]
+        ]} />
+      )}
+    </div>
+  );
+}
+
 function DrawerSection({ title, icon: Icon, children }: { title: string; icon: typeof FileText; children: ReactNode }) {
   return (
     <section className="rounded-lg border border-line bg-white p-4 shadow-[0_8px_22px_rgba(17,17,17,0.04)]">
@@ -815,12 +901,12 @@ function DrawerSection({ title, icon: Icon, children }: { title: string; icon: t
   );
 }
 
-function KeyValueGrid({ items, columns = "md:grid-cols-2", className = "" }: { items: Array<[string, ReactNode]>; columns?: string; className?: string }) {
+function KeyValueGrid({ items, columns = "md:grid-cols-2", className = "", nowrapLabels = false }: { items: Array<[string, ReactNode]>; columns?: string; className?: string; nowrapLabels?: boolean }) {
   return (
     <div className={`grid gap-x-8 gap-y-2 ${columns} ${className}`}>
       {items.map(([label, value]) => (
-        <div key={label} className="grid grid-cols-[120px_minmax(0,1fr)] gap-3 text-sm leading-6">
-          <div className="text-textSecondary">{label}</div>
+        <div key={label} className={`grid text-sm leading-6 ${nowrapLabels ? "grid-cols-[9rem_minmax(0,1fr)] gap-x-1 sm:gap-x-3" : "grid-cols-[120px_minmax(0,1fr)] gap-3"}`}>
+          <div className={`text-textSecondary ${nowrapLabels ? "whitespace-nowrap" : ""}`}>{label}</div>
           <div className="min-w-0 break-words font-semibold text-textPrimary">{value || "-"}</div>
         </div>
       ))}
@@ -837,18 +923,34 @@ function AgentInfoCard({ title, agent }: { title: string; agent?: TrustCommissio
   );
 }
 
+function CalculationField({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-textSecondary">{label}</dt>
+      <dd className="min-w-0 [overflow-wrap:anywhere] font-semibold text-textPrimary">{children}</dd>
+    </div>
+  );
+}
+
+function RankValue({ name, code }: { name?: string | null; code?: string | null }) {
+  const rankName = name?.trim();
+  const rankCode = code?.trim();
+  if (!rankName) return rankCode || "—";
+  return <>{rankName}{rankCode && <>&nbsp;<span className="inline-block rounded bg-gray-100 px-1.5 text-[11px] font-bold leading-5 text-textSecondary">{rankCode}</span></>}</>;
+}
+
 function CalculationCard({ items, totalLabel, totalValue }: { items: Array<[string, ReactNode]>; totalLabel: string; totalValue: ReactNode }) {
   return (
     <div className="rounded-lg bg-soft p-4">
       <div className="space-y-2">
         {items.map(([label, value]) => (
-          <div key={label} className="flex items-center justify-between gap-4 text-sm">
+          <div key={label} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-sm">
             <span className="text-textSecondary">{label}</span>
             <span className="whitespace-nowrap font-semibold text-textPrimary">{value || "-"}</span>
           </div>
         ))}
       </div>
-      <div className="mt-3 flex items-center justify-between gap-4 rounded-lg bg-[#FFF1C9] px-4 py-3">
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-lg bg-[#FFF1C9] px-4 py-3">
         <span className="text-sm font-semibold text-[#9A6A00]">{totalLabel}</span>
         <span className="whitespace-nowrap text-xl font-bold text-[#9A6A00]">{totalValue}</span>
       </div>

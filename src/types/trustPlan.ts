@@ -195,6 +195,12 @@ export interface RequirementRule {
 
 export type TrustPlanFormState = TrustPlan;
 
+interface CommissionTierRequest {
+  rank: string;
+  commissionType: CommissionTier["commissionType"];
+  rate: number;
+}
+
 export interface TrustPlanRequestDto {
   generatedAt: string;
   steps: {
@@ -229,14 +235,16 @@ export interface TrustPlanRequestDto {
       earlyWithdrawalFeeType?: string;
       earlyWithdrawalFeeValue?: number;
     };
-    step4DividendReturn: {
-      method: string;
-      matrixTiers: Array<{
-        minimumPlacement: number;
-        maximumPlacement: number | null;
-        yearlyRates: Record<string, number>;
-      }>;
-    };
+    step4DividendReturn:
+      | { method: "FIXED_RATE"; fixedRate: { annualRate: number; calculationBasis: "ORIGINAL_INVESTMENT_AMOUNT" } }
+      | {
+          method: "INVESTMENT_PERIOD_TIER_RATE";
+          matrixTiers: Array<{
+            minimumPlacement: number;
+            maximumPlacement: number | null;
+            yearlyRates: Record<string, number>;
+          }>;
+        };
     step5DividendPayout: {
       payoutFrequency: string;
       calculationStart: string;
@@ -259,17 +267,21 @@ export interface TrustPlanRequestDto {
           }>;
         }
     );
-    step7CommissionConfiguration: {
-      enabled: boolean;
-      method?: string;
-      oneOff?: {
-        tiers: Array<{
-          rank: string;
-          commissionType: CommissionTier["commissionType"];
-          rate: number;
-        }>;
-      };
-    };
+    step7CommissionConfiguration:
+      | { enabled: false }
+      | { enabled: true; method: "ONE_OFF_COMMISSION"; oneOff: { tiers: CommissionTierRequest[] } }
+      | {
+          enabled: true;
+          method: "HYBRID_COMMISSION";
+          hybrid: {
+            phases: Array<{
+              fromYear: number;
+              toYear: number;
+              commissionMethod: "ONE_OFF_COMMISSION" | "MONTHLY_RECURRING_COMMISSION";
+              tiers: CommissionTierRequest[];
+            }>;
+          };
+        };
     step8CommissionRules: {
       calculationBasis: string;
       rankDetermination: string;

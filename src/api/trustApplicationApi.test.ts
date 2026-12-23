@@ -51,3 +51,19 @@ describe("revoke rejection API", () => {
     await expect(trustApplicationApi.revokeRejection(42, { Remark: "Corrected" })).resolves.toMatchObject({ ApplicationStatus: "SENT_OUT" });
   });
 });
+
+describe("Step 1 submission network API", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("sends a numeric reference and preserves backend eligibility messages", async () => {
+    const Message = "This advisor cannot submit under W Code.";
+    vi.mocked(apiClient.post).mockResolvedValue({ data: { Status: 1, Message, Data: null } });
+    await expect(trustApplicationApi.saveStep(1, { ReferenceID: 52 })).rejects.toThrow(Message);
+    expect(apiClient.post).toHaveBeenCalledExactlyOnceWith("/trust-application/step-1", { ReferenceID: 52 });
+  });
+
+  it("preserves transport error messages", async () => {
+    vi.mocked(apiClient.post).mockRejectedValue(new Error("Reference does not belong to this agent."));
+    await expect(trustApplicationApi.saveStep(1, { ReferenceID: 41 })).rejects.toThrow("Reference does not belong to this agent.");
+  });
+});

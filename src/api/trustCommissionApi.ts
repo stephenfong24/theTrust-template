@@ -78,6 +78,7 @@ export interface TrustCommissionListItem {
   TrustID: number;
   TrustNo?: string | null;
   ProductCategory?: string | null;
+  NetworkType?: "V" | "W" | null;
   TrustCompletedAt?: string | null;
   ProductCode?: string | null;
   SellingAgent?: TrustCommissionAgent | null;
@@ -87,6 +88,8 @@ export interface TrustCommissionListItem {
   CommissionType?: string | null;
   RequiredRankCode?: string | null;
   RecipientRankCode?: string | null;
+  RecipientActualRankCode?: string | null;
+  RecipientActualRankName?: string | null;
   NetworkLevel: number;
   IsCompressed: boolean;
   CompressedLevels: number;
@@ -107,10 +110,15 @@ export interface TrustCommissionListItem {
 }
 
 export interface TrustCommissionDetail extends TrustCommissionListItem {
+  RequiredRankName: string | null;
+  RecipientRankName: string | null;
   Batch?: TrustCommissionBatch | null;
   Application?: TrustCommissionApplication | null;
   CommissionSourceID: number;
   RecipientBank?: TrustCommissionBank | null;
+  BankInformationSource?: string | null;
+  BankMerchantID?: string | null;
+  BankSnapshotCapturedAt?: string | null;
 }
 
 export interface TrustCommissionStatistic {

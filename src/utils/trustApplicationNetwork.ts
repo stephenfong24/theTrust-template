@@ -47,13 +47,10 @@ export function mapSubmissionNetworkOptions(options: TrustApplicationNetworkOpti
 }
 
 export function formatSubmissionNetworkName(networkType?: string | null, networkName?: string | null) {
-  const explicitName = String(networkName ?? "").trim();
-  if (explicitName) return explicitName;
-
   const normalizedType = normalizeNetworkType(networkType);
-  if (normalizedType === "V") return "The Trust";
-  if (normalizedType === "W") return "The Will";
-  return "";
+  if (normalizedType === "V") return "theTrust";
+  if (normalizedType === "W") return "theWill";
+  return String(networkName ?? "").trim();
 }
 
 export function formatSubmissionNetworkLabel(
@@ -87,14 +84,29 @@ export function getSubmissionNetworkSnapshotDisplay(network?: TrustApplicationNe
   };
 }
 
-export function parseSubmissionNetworkReferenceId(value: string | number | null | undefined): number | null {
+export function parseSubmissionNetworkReferenceId(value: unknown): number | null {
+  if (typeof value !== "number" && (typeof value !== "string" || !/^\d+$/.test(value.trim()))) return null;
   const referenceId = Number(value);
-  return Number.isFinite(referenceId) && referenceId > 0 ? referenceId : null;
+  return Number.isSafeInteger(referenceId) && referenceId > 0 ? referenceId : null;
 }
 
-export function hasSubmissionNetworkSnapshot(network?: TrustApplicationNetworkSnapshotLike | null) {
-  if (!network) return false;
-  return Boolean(normalizeReferenceId(network.ReferenceID) || network.NetworkType || network.NetworkName || network.ReferralCode);
+export function resolveSubmissionNetworkReference(
+  selected: string,
+  options: SubmissionNetworkSelectOption[],
+  isNew: boolean,
+  network: (TrustApplicationNetworkSnapshotLike & { CanEdit?: boolean | null }) | null
+) {
+  if (!isNew && network?.CanEdit !== true) {
+    const stored = network?.CanEdit === false ? parseSubmissionNetworkReferenceId(network.ReferenceID) : null;
+    return stored ?? "The stored submission network is unavailable. Please reload the application.";
+  }
+
+  if (!options.length) return "No submission networks are available. Please contact your administrator.";
+  if (!selected) return "Please select a network tree.";
+  const id = parseSubmissionNetworkReferenceId(selected);
+  return id && options.some(option => option.value === String(id))
+    ? id
+    : "The selected network is no longer available. Please select an available network.";
 }
 
 function normalizeNetworkType(value: string | null | undefined): NetworkTypeCode | "" {
@@ -103,6 +115,5 @@ function normalizeNetworkType(value: string | null | undefined): NetworkTypeCode
 }
 
 function normalizeReferenceId(value: number | string | null | undefined) {
-  const referenceId = Number(value);
-  return Number.isFinite(referenceId) && referenceId > 0 ? String(referenceId) : "";
+  return parseSubmissionNetworkReferenceId(value)?.toString() ?? "";
 }

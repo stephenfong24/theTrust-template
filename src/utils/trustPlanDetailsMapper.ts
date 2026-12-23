@@ -5,7 +5,8 @@ import { formatMasterDisplayText, toReferenceCode } from "./masterData";
 
 export function mapTrustProductDetailsToPlan(details: TrustProductDetailsResponse): TrustPlan {
   const base = createEmptyTrustPlan();
-  const steps = asRecord(details.Steps);
+  const productCode = "ProductCode" in details ? details.ProductCode : details.productCode;
+  const steps = "Steps" in details ? details.Steps : details.steps;
   const step1 = asRecord(read(steps, "Step1BasicInformation", "step1BasicInformation"));
   const step2 = asRecord(read(steps, "Step2PaymentAndFees", "step2PaymentAndFees"));
   const step3 = asRecord(read(steps, "Step3TenureAndWithdrawal", "step3TenureAndWithdrawal"));
@@ -13,19 +14,20 @@ export function mapTrustProductDetailsToPlan(details: TrustProductDetailsRespons
   const step5 = asRecord(read(steps, "Step5DividendPayout", "step5DividendPayout"));
   const step6 = asRecord(read(steps, "Step6BonusConfiguration", "step6BonusConfiguration"));
   const step7 = asRecord(read(steps, "Step7CommissionConfiguration", "step7CommissionConfiguration"));
-  const step8 = asRecord(read(steps, "Step8CommissionRules", "step8CommissionRules"));
   const step9 = asRecord(read(steps, "Step9ComplimentaryBenefits", "step9ComplimentaryBenefits"));
   const paymentConfig = asRecord(read(step2, "PaymentConfig", "paymentConfig"));
   const returnConfig = asRecord(read(step4, "Configuration", "configuration"));
   const commissionConfig = asRecord(read(step7, "Configuration", "configuration", "OneOff", "oneOff"));
+  const enabled = toBoolean(read(step7, "Enabled", "enabled"));
+  const dividendMethod = mapReturnMethod(read(step4, "Method", "method"));
   const maximumPlacement = toOptionalNumber(read(step1, "MaximumPlacement", "maximumPlacement"));
 
   return {
     ...base,
-    id: details.ProductCode || base.id,
+    id: productCode || base.id,
     basicInfo: {
       ...base.basicInfo,
-      productCode: details.ProductCode || "",
+      productCode: productCode || "",
       productName: toStringValue(read(step1, "ProductName", "productName")),
       referencePrefix: toStringValue(read(step1, "ReferencePrefix", "referencePrefix")),
       productCategory: toStringValue(read(step1, "ProductCategory", "productCategory")),
@@ -47,7 +49,7 @@ export function mapTrustProductDetailsToPlan(details: TrustProductDetailsRespons
     fees: toArray(read(step2, "Fees", "fees")).map((fee, index) => {
       const feeRecord = asRecord(fee);
       return {
-        id: `${details.ProductCode || "FEE"}-${index}`,
+        id: `${productCode || "FEE"}-${index}`,
         feeType: formatReferenceLabel(read(feeRecord, "FeeType", "feeType")),
         rateType: mapRateType(read(feeRecord, "RateType", "rateType")),
         value: toNumber(read(feeRecord, "Value", "value")),
@@ -64,12 +66,16 @@ export function mapTrustProductDetailsToPlan(details: TrustProductDetailsRespons
     },
     returnConfig: {
       ...base.returnConfig,
-      method: mapReturnMethod(read(step4, "Method", "method")),
+      method: dividendMethod,
+      fixedRate: dividendMethod === "Fixed Rate" ? {
+        annualRate: toOptionalNumber(read(returnConfig, "AnnualRate", "annualRate")),
+        calculationBasis: formatReferenceLabel(read(returnConfig, "CalculationBasis", "calculationBasis"))
+      } : base.returnConfig.fixedRate,
       matrixTiers: toArray(read(returnConfig, "Tiers", "tiers", "MatrixTiers", "matrixTiers") ?? read(step4, "MatrixTiers", "matrixTiers")).map((tier, index) => {
         const tierRecord = asRecord(tier);
         const tierMaximum = toOptionalNumber(read(tierRecord, "MaximumPlacement", "maximumPlacement"));
         return {
-          id: `${details.ProductCode || "MATRIX"}-${index}`,
+          id: `${productCode || "MATRIX"}-${index}`,
           minimumPlacement: toNumber(read(tierRecord, "MinimumPlacement", "minimumPlacement")),
           maximumPlacement: tierMaximum,
           noMaximum: tierMaximum === undefined,
@@ -87,7 +93,7 @@ export function mapTrustProductDetailsToPlan(details: TrustProductDetailsRespons
     bonusRules: toArray(read(step6, "BonusRules", "bonusRules")).map((rule, index) => {
       const ruleRecord = asRecord(rule);
       return {
-        id: `${details.ProductCode || "BONUS"}-${index}`,
+        id: `${productCode || "BONUS"}-${index}`,
         bonusName: toStringValue(read(ruleRecord, "BonusName", "bonusName")),
         triggerType: formatReferenceLabel(read(ruleRecord, "TriggerType", "triggerType")),
         triggerPeriod: toOptionalNumber(read(ruleRecord, "TriggerYearPeriod", "triggerYearPeriod", "TriggerPeriod", "triggerPeriod")),
@@ -99,10 +105,24 @@ export function mapTrustProductDetailsToPlan(details: TrustProductDetailsRespons
     }),
     commissionConfig: {
       ...base.commissionConfig,
-      enabled: toBoolean(read(step7, "Enabled", "enabled")),
-      method: mapCommissionMethod(read(step7, "Method", "method")),
+      enabled,
+      method: enabled ? mapCommissionMethod(read(step7, "Method", "method")) : "",
+      hybrid: {
+        phases: toArray(read(commissionConfig, "Phases", "phases")).map((item, index) => {
+          const phase = asRecord(item);
+          const id = `${productCode}-phase-${index}`;
+          const method = toReferenceCode(toStringValue(read(phase, "CommissionMethod", "commissionMethod")));
+          return {
+            id,
+            fromYear: toOptionalNumber(read(phase, "FromYear", "fromYear")),
+            toYear: toOptionalNumber(read(phase, "ToYear", "toYear")),
+            commissionMethod: method === "ONE_OFF_COMMISSION" ? "One-Off Commission" : formatReferenceLabel(method),
+            tiers: toArray(read(phase, "Tiers", "tiers")).map((tier, i) => mapCommissionTier(tier, `${id}-tier-${i}`))
+          };
+        })
+      },
       oneOff: {
-        tiers: toArray(read(commissionConfig, "Tiers", "tiers")).map((tier, index) => mapCommissionTier(tier, `${details.ProductCode || "COMM"}-${index}`))
+        tiers: toArray(read(commissionConfig, "Tiers", "tiers")).map((tier, index) => mapCommissionTier(tier, `${productCode || "COMM"}-${index}`))
       }
     },
     commissionRules: {
@@ -114,7 +134,7 @@ export function mapTrustProductDetailsToPlan(details: TrustProductDetailsRespons
       const benefitRecord = asRecord(benefit);
       const benefitMaximum = toOptionalNumber(read(benefitRecord, "MaximumPlacement", "maximumPlacement"));
       return {
-        id: `${details.ProductCode || "BENEFIT"}-${index}`,
+        id: `${productCode || "BENEFIT"}-${index}`,
         minimumPlacement: toNumber(read(benefitRecord, "MinimumPlacement", "minimumPlacement")),
         maximumPlacement: benefitMaximum,
         noMaximum: benefitMaximum === undefined,
@@ -132,8 +152,8 @@ function mapCommissionTier(value: unknown, id: string): CommissionTier {
   return {
     id,
     rank: toStringValue(read(tier, "Rank", "rank")),
-    commissionType: toReferenceCode(toStringValue(read(tier, "CommissionType", "commissionType"))) === "OVERRIDING" ? "OVERRIDING" : "PERSONAL",
-    rate: toNumber(read(tier, "Rate", "rate"))
+    commissionType: toReferenceCode(toStringValue(read(tier, "CommissionType", "commissionType"))) as CommissionTier["commissionType"],
+    rate: toOptionalNumber(read(tier, "Rate", "rate"))
   };
 }
 
@@ -204,13 +224,15 @@ function mapPayoutFrequency(value: unknown): TrustPlan["payoutConfig"]["payoutFr
 function mapReturnMethod(value: unknown): TrustPlan["returnConfig"]["method"] {
   const normalized = toReferenceCode(toStringValue(value));
   if (normalized === "INVESTMENT_PERIOD_TIER_RATE") return "Investment + Period Tier Rate";
-  return "Investment + Period Tier Rate";
+  if (normalized === "FIXED_RATE") return "Fixed Rate";
+  throw new Error(`Unsupported dividend method: ${normalized || "missing"}.`);
 }
 
 function mapCommissionMethod(value: unknown): TrustPlan["commissionConfig"]["method"] {
   const normalized = toReferenceCode(toStringValue(value));
   if (normalized === "ONE_OFF_COMMISSION") return "One-Off Commission";
-  return "One-Off Commission";
+  if (normalized === "HYBRID_COMMISSION") return "Hybrid Commission";
+  throw new Error(`Unsupported commission method: ${normalized || "missing"}.`);
 }
 
 function mapRateType(value: unknown): "Percentage" | "Fixed Amount" {

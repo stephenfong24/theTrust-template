@@ -1,3 +1,5 @@
+import { formatPercent, getHybridRateLabel, sumRates } from "../../utils/trustPlanRules";
+import { CommissionPeriods, HybridPhaseSummary } from "./HybridSummary";
 import { BadgeCheck, BriefcaseBusiness, CalendarDays, Edit, Eye, FileText, Landmark, Plus, RotateCcw, Search } from "lucide-react";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -514,6 +516,7 @@ function TrustPlanCommissionDetails({ plan }: { plan: TrustPlan }) {
   if (method === "Hybrid Commission") {
     return (
       <div className="space-y-3">
+        <CommissionPeriods plan={plan} />
         {plan.commissionConfig.hybrid.phases.length === 0 ? <div className="rounded-lg border border-dashed border-line bg-soft p-3 text-sm text-textSecondary">No commission phases added.</div> : null}
         {plan.commissionConfig.hybrid.phases.map((phase, index) => (
           <div key={phase.id} className="space-y-2">
@@ -523,6 +526,7 @@ function TrustPlanCommissionDetails({ plan }: { plan: TrustPlan }) {
               <TrustPlanDetailField label={`Phase ${index + 1} Commission Method`} value={phase.commissionMethod || "-"} />
             </TrustPlanCompactGrid>
             <TrustPlanCommissionTable rows={phase.tiers} rateHeader={getHybridRateLabel(phase.commissionMethod)} />
+            <HybridPhaseSummary phase={phase} />
           </div>
         ))}
       </div>
@@ -607,10 +611,6 @@ function formatNumber(value?: number) {
   return String(value);
 }
 
-function formatPercent(value?: number) {
-  return `${Number(value ?? 0).toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
-}
-
 function formatBoolean(value: boolean) {
   return value ? "Yes" : "No";
 }
@@ -629,16 +629,6 @@ function getYearCount(plan: TrustPlan) {
   return Math.max(1, Math.min(30, years || 1));
 }
 
-function sumRates(tiers: TrustPlan["commissionConfig"]["oneOff"]["tiers"]) {
-  return tiers.reduce((sum, tier) => sum + Number(tier.rate || 0), 0);
-}
-
-function getHybridRateLabel(method: string) {
-  if (method === "Monthly Recurring Commission") return "Rate (% / Month)";
-  if (method === "Yearly Commission") return "Rate (% / Year)";
-  return "Rate (%)";
-}
-
 function getRankLabel(value: string) {
   const rankLabels: Record<string, string> = {
     STR: "Saving Trust Representative",
@@ -652,6 +642,8 @@ function getRankLabel(value: string) {
 }
 
 function formatReferenceLabel(value: string | undefined) {
+  if (value === "INVESTMENT_PERIOD_TIER_RATE") return "Investment + Period Tier Rate";
+  if (value === "ONE_OFF_COMMISSION") return "One-Off Commission";
   return formatMasterDisplayText(value);
 }
 

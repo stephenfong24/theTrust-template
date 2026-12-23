@@ -27,10 +27,7 @@ export function buildTrustPlanPayload(plan: TrustPlan): TrustPlanRequestDto {
         fees: createStaticFeeRules(plan.fees).map(toFeePayload)
       },
       step3TenureAndWithdrawal: createTenurePayload(plan),
-      step4DividendReturn: {
-        method: "INVESTMENT_PERIOD_TIER_RATE",
-        matrixTiers: plan.returnConfig.matrixTiers.map(toMatrixTierPayload)
-      },
+      step4DividendReturn: createDividendPayload(plan),
       step5DividendPayout: {
         payoutFrequency: toReferenceCode(plan.payoutConfig.payoutFrequency),
         calculationStart: toReferenceCode(plan.payoutConfig.calculationStart),
@@ -87,13 +84,49 @@ function createBonusPayload(plan: TrustPlan): TrustPlanRequestDto["steps"]["step
   };
 }
 
-function createCommissionPayload(plan: TrustPlan): TrustPlanRequestDto["steps"]["step7CommissionConfiguration"] {
-  if (!plan.commissionConfig.enabled) return { enabled: false };
+function requiredNumber(value: number | undefined) {
+  if (value === undefined || !Number.isFinite(value)) throw new Error("A required number is missing.");
+  return value;
+}
+
+function createDividendPayload({ returnConfig: config, basicInfo }: TrustPlan): TrustPlanRequestDto["steps"]["step4DividendReturn"] {
+  if (config.method === "Investment + Period Tier Rate") {
+    const years = basicInfo.fundManagementPeriodUnit === "Years" ? basicInfo.fundManagementPeriod : undefined;
+    return {
+      method: "INVESTMENT_PERIOD_TIER_RATE",
+      matrixTiers: config.matrixTiers.map(tier => toMatrixTierPayload(tier, years))
+    };
+  }
+  if (config.method !== "Fixed Rate") throw new Error("Unsupported dividend method.");
+  if (config.fixedRate.calculationBasis !== "Original Investment Amount") throw new Error("Unsupported fixed rate calculation basis.");
+  return {
+    method: "FIXED_RATE",
+    fixedRate: { annualRate: requiredNumber(config.fixedRate.annualRate), calculationBasis: "ORIGINAL_INVESTMENT_AMOUNT" }
+  };
+}
+
+function createCommissionPayload({ commissionConfig: config }: TrustPlan): TrustPlanRequestDto["steps"]["step7CommissionConfiguration"] {
+  if (!config.enabled) return { enabled: false };
+  if (config.method === "One-Off Commission") {
+    return { enabled: true, method: "ONE_OFF_COMMISSION", oneOff: { tiers: config.oneOff.tiers.map(toCommissionTierPayload) } };
+  }
+  if (config.method !== "Hybrid Commission") throw new Error("Unsupported commission method.");
   return {
     enabled: true,
-    method: "ONE_OFF_COMMISSION",
-    oneOff: {
-      tiers: plan.commissionConfig.oneOff.tiers.map(toCommissionTierPayload)
+    method: "HYBRID_COMMISSION",
+    hybrid: {
+      phases: config.hybrid.phases.map((phase) => {
+        const method = toReferenceCode(phase.commissionMethod);
+        if (method !== "ONE_OFF_COMMISSION" && method !== "MONTHLY_RECURRING_COMMISSION") {
+          throw new Error("Unsupported hybrid phase method.");
+        }
+        return {
+          fromYear: requiredNumber(phase.fromYear),
+          toYear: requiredNumber(phase.toYear),
+          commissionMethod: method,
+          tiers: phase.tiers.map(toCommissionTierPayload)
+        };
+      })
     }
   };
 }
@@ -115,11 +148,13 @@ function toFeePayload(fee: FeeRule) {
   };
 }
 
-function toMatrixTierPayload(tier: MatrixTier) {
+function toMatrixTierPayload(tier: MatrixTier, years?: number) {
   return {
     minimumPlacement: toPayloadNumber(tier.minimumPlacement),
     maximumPlacement: getNullableMaximum(tier.noMaximum, tier.maximumPlacement),
-    yearlyRates: Object.fromEntries(Object.entries(tier.yearlyRates).map(([year, rate]) => [String(year), Number(rate || 0)]))
+    yearlyRates: Object.fromEntries(Object.entries(tier.yearlyRates)
+      .filter(([year]) => years === undefined || Number(year) <= years)
+      .map(([year, rate]) => [year, requiredNumber(rate)]))
   };
 }
 
@@ -127,7 +162,7 @@ function toCommissionTierPayload(tier: CommissionTier) {
   return {
     rank: tier.rank,
     commissionType: tier.commissionType,
-    rate: toPayloadNumber(tier.rate)
+    rate: requiredNumber(tier.rate)
   };
 }
 

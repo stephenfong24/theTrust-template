@@ -1,3 +1,5 @@
+import { commissionErrors, draftError, draftNotice, formatPercent, getHybridRateLabel, hybridCommissionMethodOptions, nextPhase, rateError, requiresDraft, sumRates } from "../../utils/trustPlanRules";
+import { CommissionPeriods, HybridPhaseSummary } from "./HybridSummary";
 import { AlertCircle, ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, Info, Plus, Trash2, Zap } from "lucide-react";
 import { forwardRef, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -22,7 +24,7 @@ import type {
   ReturnMethod,
   TrustPlan,
   TrustExecutionRank,
-  YearlyCommission
+  TrustPlanStatus
 } from "../../types/trustPlan";
 import { mapTrustProductDetailsToPlan } from "../../utils/trustPlanDetailsMapper";
 import { formatMasterDisplayText, toReferenceCode } from "../../utils/masterData";
@@ -46,10 +48,8 @@ type StepName = (typeof steps)[number];
 type DeleteTarget = { title: string; onConfirm: () => void } | null;
 type SelectOption = { value: string; label: string };
 type RankOption = { label: string; value: TrustExecutionRank };
-const defaultReturnMethod: ReturnMethod = "Investment + Period Tier Rate";
-const enabledReturnMethods: ReturnMethod[] = ["Investment + Period Tier Rate"];
-const defaultCommissionMethod: CommissionMethod = "One-Off Commission";
-const enabledCommissionMethods: CommissionMethod[] = ["One-Off Commission"];
+const enabledReturnMethods: ReturnMethod[] = ["Investment + Period Tier Rate", "Fixed Rate"];
+const enabledCommissionMethods: CommissionMethod[] = ["One-Off Commission", "Hybrid Commission"];
 const payoutFrequencyOptions: Array<Exclude<TrustPlan["payoutConfig"]["payoutFrequency"], "">> = ["Monthly", "Quarterly", "Half-Yearly", "Yearly"];
 const productStatusOptions: TrustPlan["basicInfo"]["productStatus"][] = ["Draft", "Active", "Inactive"];
 const bonusTriggerTypeOptions = ["Year Milestone", "Maturity"];
@@ -69,7 +69,7 @@ const fieldHelpText: Record<string, string> = {
   "Maximum Placement": "Highest placement amount allowed for this plan unless No Maximum is enabled.",
   "Fund Management Period": "Total period the funds are managed; it drives tenure checks, maturity and generated year-based return columns.",
   "Product Status": "Controls whether the plan is still a draft, available for use, or inactive.",
-  "Eligible Execution Ranks": "Select which trust ranks are allowed to execute this trust plan.",
+  "Eligible Execution Ranks": "Determines which agent ranks are eligible to create a Trust Application using this Trust Plan. This setting does not restrict the ranks eligible to receive commission.",
   "Product Description": "Internal description of the product terms for operations, review and reference.",
   "Payment Frequency": "How often the client is expected to make payments for this plan.",
   "Payment Term": "How long payments continue when they are collected over time.",
@@ -115,6 +115,10 @@ export function TrustPlanForm() {
   const { id } = useParams();
   const navigate = useNavigate();
   const [plan, setPlan] = useState<TrustPlan>(() => normalizeFormPlan(createEmptyTrustPlan()));
+  const [loadError, setLoadError] = useState("");
+  const [original, setOriginal] = useState<{ id: string; status: TrustPlanStatus }>();
+  const originalStatus = original?.id === id ? original?.status : undefined;
+  const wasActive = originalStatus === "Active";
   const planRef = useRef(plan);
   const [currentStep, setCurrentStep] = useState(0);
   const [dirty, setDirty] = useState(false);
@@ -143,6 +147,8 @@ export function TrustPlanForm() {
   };
 
   useEffect(() => {
+    setLoadError("");
+    setOriginal(undefined);
     if (!id) return;
 
     let cancelled = false;
@@ -151,12 +157,16 @@ export function TrustPlanForm() {
       .getTrustProductDetails(id)
       .then((details) => {
         if (cancelled) return;
-        setLatestPlan(normalizeFormPlan(mapTrustProductDetailsToPlan(details)));
+        const loaded = normalizeFormPlan(mapTrustProductDetailsToPlan(details));
+        setLatestPlan(loaded);
+        setOriginal({ id, status: loaded.basicInfo.productStatus });
         setDirty(false);
       })
       .catch((error) => {
         if (cancelled) return;
-        notifyError(getLookupErrorMessage(error, "Unable to load trust plan details."), "trust-plan-details-error");
+        const message = getLookupErrorMessage(error, "Unable to load trust plan details.");
+        setLoadError(message);
+        notifyError(message, "trust-plan-details-error");
       });
 
     return () => {
@@ -206,7 +216,7 @@ export function TrustPlanForm() {
     () => ensureSelectedOption(trustCategoryOptions, plan.basicInfo.productCategory),
     [trustCategoryOptions, plan.basicInfo.productCategory]
   );
-  const validationErrors = useMemo(() => validateStepCompletion(plan), [plan]);
+  const validationErrors = useMemo(() => validateStepCompletion(plan, executionRankOptions, originalStatus), [plan, executionRankOptions, originalStatus]);
   const stepErrors = useMemo(() => getStepErrorMap(validationErrors), [validationErrors]);
 
   useEffect(() => {
@@ -252,13 +262,14 @@ export function TrustPlanForm() {
   };
 
   const showPayload = () => {
+    if (validationErrors.length) return showStepErrors(validationErrors);
     setActivationErrors([]);
     setActivationPreviewOpen(true);
   };
 
   const submitPlan = async () => {
     const latestPlan = planRef.current;
-    const errors = validateForActivation(latestPlan);
+    const errors = validateStepCompletion(latestPlan, executionRankOptions, originalStatus);
     if (errors.length > 0) {
       showStepErrors(errors);
       return;
@@ -280,6 +291,14 @@ export function TrustPlanForm() {
       setSubmitting(false);
     }
   };
+
+  if (isEdit && loadError) return (
+    <div className="space-y-3 p-5">
+      <p role="alert" className="text-red-700">{loadError}</p>
+      <Link to="/trust-plan" className="underline">Back to List</Link>
+    </div>
+  );
+  if (isEdit && !originalStatus) return <div className="p-5">Waiting for trust plan details…</div>;
 
   const leavePage = () => {
     if (dirty) {
@@ -344,20 +363,25 @@ export function TrustPlanForm() {
             <h2 className="mt-1 text-xl font-semibold text-textPrimary">{steps[currentStep]}</h2>
           </div>
           <div className="min-w-0 p-5">
+            {(requiresDraft(plan) || (wasActive && [3, 6].includes(currentStep))) && (
+              <div className="mb-4 rounded-lg bg-soft p-3 text-sm text-textSecondary">
+                {wasActive ? "Existing Active plans cannot switch to Fixed Rate Dividend or Hybrid Commission, even when changing status to Draft." : draftNotice}
+              </div>
+            )}
             {currentStep === 0 ? <BasicInformationStep plan={plan} updatePlan={updatePlan} productCategoryOptions={productCategoryOptions} executionRankOptions={executionRankOptions} /> : null}
             {currentStep === 1 ? <PaymentFeeStep plan={plan} updatePlan={updatePlan} /> : null}
             {currentStep === 2 ? <TenureWithdrawalStep plan={plan} updatePlan={updatePlan} /> : null}
-            {currentStep === 3 ? <ReturnConfigurationStep plan={plan} updatePlan={updatePlan} setDeleteTarget={setDeleteTarget} yearCount={yearCount} /> : null}
+            {currentStep === 3 ? <ReturnConfigurationStep wasActive={wasActive} plan={plan} updatePlan={updatePlan} setDeleteTarget={setDeleteTarget} yearCount={yearCount} /> : null}
             {currentStep === 4 ? <DividendPayoutStep plan={plan} updatePlan={updatePlan} /> : null}
             {currentStep === 5 ? <BonusConfigurationStep plan={plan} updatePlan={updatePlan} setDeleteTarget={setDeleteTarget} /> : null}
-            {currentStep === 6 ? <CommissionConfigurationStep plan={plan} updatePlan={updatePlan} setDeleteTarget={setDeleteTarget} executionRankOptions={executionRankOptions} /> : null}
+            {currentStep === 6 ? <CommissionConfigurationStep wasActive={wasActive} plan={plan} updatePlan={updatePlan} setDeleteTarget={setDeleteTarget} executionRankOptions={executionRankOptions} /> : null}
             {currentStep === 7 ? <CommissionRulesStep plan={plan} updatePlan={updatePlan} /> : null}
             {currentStep === 8 ? <BenefitsStep plan={plan} updatePlan={updatePlan} setDeleteTarget={setDeleteTarget} /> : null}
             {currentStep === 9 ? <ReviewStep plan={plan} setCurrentStep={goToStep} executionRankOptions={executionRankOptions} /> : null}
           </div>
           <StepValidationNotice
             ref={validationNoticeRef}
-            errors={activationPreviewOpen ? [] : activationErrors}
+            errors={activationPreviewOpen ? [] : validationErrors.filter(error => activationErrors.some(item => item.step === error.step))}
             onSelect={(step) => {
               setCurrentStep(step);
               setActivationErrors([]);
@@ -552,14 +576,14 @@ function TenureWithdrawalStep({ plan, updatePlan }: StepProps) {
   );
 }
 
-function ReturnConfigurationStep({ plan, updatePlan, setDeleteTarget, yearCount }: StepPropsWithDelete & { yearCount: number }) {
-  const method = plan.returnConfig.method || defaultReturnMethod;
+function ReturnConfigurationStep({ wasActive, plan, updatePlan, setDeleteTarget, yearCount }: StepPropsWithDelete & { wasActive: boolean; yearCount: number }) {
+  const method = plan.returnConfig.method;
   return (
     <div className="grid gap-5">
       <div className="grid min-w-0 gap-3 md:grid-cols-2 xl:grid-cols-3">
         {returnMethods.map((option) => {
           const active = method === option.title;
-          const enabled = enabledReturnMethods.includes(option.title);
+          const enabled = enabledReturnMethods.includes(option.title) && !(wasActive && option.title === "Fixed Rate");
           return (
             <button
               key={option.title}
@@ -585,8 +609,8 @@ function ReturnConfigurationStep({ plan, updatePlan, setDeleteTarget, yearCount 
       {method === "Fixed Rate" ? (
         <Card title="Fixed Rate Configuration">
           <FormGrid>
-            <NumberInput label="Annual Return Rate (% p.a.)" required value={plan.returnConfig.fixedRate.annualRate} onChange={(value) => updatePlan((plan) => ({ ...plan, returnConfig: { ...plan.returnConfig, fixedRate: { ...plan.returnConfig.fixedRate, annualRate: value } } }))} />
-            <SelectInput label="Calculation Basis" value={plan.returnConfig.fixedRate.calculationBasis} options={calculationBasisOptions} onChange={(value) => updatePlan((plan) => ({ ...plan, returnConfig: { ...plan.returnConfig, fixedRate: { ...plan.returnConfig.fixedRate, calculationBasis: value } } }))} />
+            <NumberInput label="Annual Return Rate (% p.a.)" suffix="%" required value={plan.returnConfig.fixedRate.annualRate} onChange={(value) => updatePlan((plan) => ({ ...plan, returnConfig: { ...plan.returnConfig, fixedRate: { ...plan.returnConfig.fixedRate, annualRate: value } } }))} />
+            <SelectInput label="Calculation Basis" required value={plan.returnConfig.fixedRate.calculationBasis} options={calculationBasisOptions} onChange={(value) => updatePlan((plan) => ({ ...plan, returnConfig: { ...plan.returnConfig, fixedRate: { ...plan.returnConfig.fixedRate, calculationBasis: value } } }))} />
           </FormGrid>
         </Card>
       ) : null}
@@ -661,17 +685,17 @@ function BonusConfigurationStep({ plan, updatePlan, setDeleteTarget }: StepProps
   );
 }
 
-function CommissionConfigurationStep({ plan, updatePlan, setDeleteTarget, executionRankOptions }: StepPropsWithDelete & { executionRankOptions: RankOption[] }) {
-  const method = plan.commissionConfig.method || defaultCommissionMethod;
+function CommissionConfigurationStep({ wasActive, plan, updatePlan, setDeleteTarget, executionRankOptions }: StepPropsWithDelete & { wasActive: boolean; executionRankOptions: RankOption[] }) {
+  const method = plan.commissionConfig.method;
   return (
     <div className="grid gap-5">
-      <ToggleInput label="Commission Enabled" checked={plan.commissionConfig.enabled} onChange={(checked) => updatePlan((plan) => ({ ...plan, commissionConfig: { ...plan.commissionConfig, enabled: checked } }))} />
+      <ToggleInput label="Commission Enabled" checked={plan.commissionConfig.enabled} onChange={(checked) => updatePlan((plan) => ({ ...plan, commissionConfig: { ...plan.commissionConfig, enabled: checked, method: plan.commissionConfig.method || "One-Off Commission" } }))} />
       {plan.commissionConfig.enabled ? (
         <>
           <div className="grid min-w-0 gap-3 md:grid-cols-2 xl:grid-cols-3">
             {commissionMethods.map((option) => {
               const active = method === option.title;
-              const enabled = enabledCommissionMethods.includes(option.title);
+              const enabled = enabledCommissionMethods.includes(option.title) && !(wasActive && option.title === "Hybrid Commission");
               return (
                 <button
                   key={option.title}
@@ -696,7 +720,7 @@ function CommissionConfigurationStep({ plan, updatePlan, setDeleteTarget, execut
           {method === "One-Off Commission" ? (
             <Card title="One-Off Commission">
               <FormGrid>
-                <ReadOnlyValue label="Maximum Total Commission" value={`${sumRates(plan.commissionConfig.oneOff.tiers).toFixed(2)}%`} />
+                <ReadOnlyValue label="Maximum Total Commission" value={formatPercent(sumRates(plan.commissionConfig.oneOff.tiers))} />
               </FormGrid>
               <CommissionTierTable rows={plan.commissionConfig.oneOff.tiers} rankOptions={executionRankOptions} updateRows={(tiers) => updatePlan((plan) => ({ ...plan, commissionConfig: { ...plan.commissionConfig, oneOff: { ...plan.commissionConfig.oneOff, tiers } } }))} setDeleteTarget={setDeleteTarget} onAdd={() => updatePlan((plan) => ({ ...plan, commissionConfig: { ...plan.commissionConfig, oneOff: { ...plan.commissionConfig.oneOff, tiers: [...plan.commissionConfig.oneOff.tiers, createCommissionTier(executionRankOptions)] } } }))} />
             </Card>
@@ -706,7 +730,7 @@ function CommissionConfigurationStep({ plan, updatePlan, setDeleteTarget, execut
               <FormGrid>
                 <NumberInput label="Commission Start Month" value={plan.commissionConfig.monthly.startMonth} onChange={(value) => updatePlan((plan) => ({ ...plan, commissionConfig: { ...plan.commissionConfig, monthly: { ...plan.commissionConfig.monthly, startMonth: value } } }))} />
                 <NumberInput label="Commission End Month" value={plan.commissionConfig.monthly.endMonth} onChange={(value) => updatePlan((plan) => ({ ...plan, commissionConfig: { ...plan.commissionConfig, monthly: { ...plan.commissionConfig.monthly, endMonth: value } } }))} />
-                <ReadOnlyValue label="Total Monthly Commission" value={`${sumRates(plan.commissionConfig.monthly.tiers).toFixed(2)}%`} />
+                <ReadOnlyValue label="Total Monthly Commission" value={formatPercent(sumRates(plan.commissionConfig.monthly.tiers))} />
               </FormGrid>
               <CommissionTierTable rows={plan.commissionConfig.monthly.tiers} rankOptions={executionRankOptions} updateRows={(tiers) => updatePlan((plan) => ({ ...plan, commissionConfig: { ...plan.commissionConfig, monthly: { ...plan.commissionConfig.monthly, tiers } } }))} setDeleteTarget={setDeleteTarget} onAdd={() => updatePlan((plan) => ({ ...plan, commissionConfig: { ...plan.commissionConfig, monthly: { ...plan.commissionConfig.monthly, tiers: [...plan.commissionConfig.monthly.tiers, createCommissionTier(executionRankOptions)] } } }))} />
             </Card>
@@ -989,6 +1013,7 @@ function CommissionReview({ plan, executionRankOptions }: { plan: TrustPlan; exe
   if (method === "Hybrid Commission") {
     return (
       <div className="grid gap-3">
+        <CommissionPeriods plan={plan} />
         {plan.commissionConfig.hybrid.phases.length === 0 ? <div className="rounded-lg border border-dashed border-line bg-soft p-3 text-sm text-textSecondary">No commission phases added.</div> : null}
         {plan.commissionConfig.hybrid.phases.map((phase, index) => (
           <div key={phase.id} className="grid gap-2">
@@ -998,6 +1023,7 @@ function CommissionReview({ plan, executionRankOptions }: { plan: TrustPlan; exe
               [`Phase ${index + 1} Commission Method`, phase.commissionMethod]
             ]} />
             <CommissionTierReviewTable rows={phase.tiers} executionRankOptions={executionRankOptions} rateHeader={getHybridRateLabel(phase.commissionMethod)} />
+            <HybridPhaseSummary phase={phase} />
           </div>
         ))}
       </div>
@@ -1046,7 +1072,7 @@ function MatrixTierTable({ rows, updateRows, setDeleteTarget, yearCount }: Table
     <NoMaximumCell checked={row.noMaximum} onChange={(noMaximum) => updateRow(rows, updateRows, row.id, { noMaximum, maximumPlacement: noMaximum ? undefined : row.maximumPlacement })} />,
     ...Array.from({ length: yearCount }, (_, index) => {
       const year = index + 1;
-      return <NumberCell value={row.yearlyRates[year] ?? 0} suffix="%" onChange={(rate) => updateRow(rows, updateRows, row.id, { yearlyRates: { ...row.yearlyRates, [year]: rate } })} />;
+      return <NumberCell value={row.yearlyRates[year]} suffix="%" onChange={(rate) => updateRow(rows, updateRows, row.id, { yearlyRates: { ...row.yearlyRates, [year]: rate } })} />;
     }),
     <DeleteCell onDelete={() => setDeleteTarget({ title: "Delete this matrix tier?", onConfirm: () => updateRows(rows.filter((item) => item.id !== row.id)) })} />
   ]}</EditableTable>;
@@ -1144,16 +1170,16 @@ function HybridCommissionEditor({ plan, updatePlan, setDeleteTarget, executionRa
   const phases = plan.commissionConfig.hybrid.phases;
   const updatePhases = (phases: CommissionPhase[]) => updatePlan((plan) => ({ ...plan, commissionConfig: { ...plan.commissionConfig, hybrid: { phases } } }));
   const updatePhase = (id: string, patch: Partial<CommissionPhase>) => updatePhases(phases.map((phase) => (phase.id === id ? { ...phase, ...patch } : phase)));
-  const addPhase = () => updatePhases([...phases, { id: createId("PHASE"), fromYear: phases.length + 1, toYear: phases.length + 1, commissionMethod: "One-Off Commission", tiers: [] }]);
+  const addPhase = () => updatePhases([...phases, nextPhase(phases, createId("PHASE"))]);
   const toggleCollapsed = (id: string) => setCollapsedPhaseIds((ids) => (ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]));
 
   return (
     <EditableSection title="Hybrid Commission Phases" onAdd={addPhase} addLabel="Add Commission Phase">
       <div className="grid gap-4">
+        <CommissionPeriods plan={plan} />
         {phases.length === 0 ? <div className="rounded-lg border border-dashed border-line bg-soft p-4 text-sm text-textSecondary">No commission phases added.</div> : null}
         {phases.map((phase, index) => {
           const collapsed = collapsedPhaseIds.includes(phase.id);
-          const errors = getHybridPhaseErrors(phases, phase);
           return (
             <div key={phase.id} className="min-w-0 overflow-hidden rounded-lg border border-line bg-white">
               <div className="flex flex-col gap-3 border-b border-line p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -1172,21 +1198,16 @@ function HybridCommissionEditor({ plan, updatePlan, setDeleteTarget, executionRa
               {collapsed ? null : (
                 <div className="grid gap-4 p-4">
                   <FormGrid>
-                    <NumberInput label="From Year" value={phase.fromYear} onChange={(fromYear) => updatePhase(phase.id, { fromYear })} />
-                    <NumberInput label="To Year" value={phase.toYear} onChange={(toYear) => updatePhase(phase.id, { toYear })} />
-                    <SelectInput label="Commission Method" value={phase.commissionMethod} options={hybridCommissionMethodOptions} onChange={(commissionMethod) => updatePhase(phase.id, { commissionMethod })} />
+                    <NumberInput label="From Year" required value={phase.fromYear} onChange={(fromYear) => updatePhase(phase.id, { fromYear })} />
+                    <NumberInput label="To Year" required value={phase.toYear} onChange={(toYear) => updatePhase(phase.id, { toYear })} />
+                    <SelectInput label="Commission Method" required value={phase.commissionMethod} options={hybridCommissionMethodOptions} onChange={(commissionMethod) => updatePhase(phase.id, { commissionMethod })} />
                   </FormGrid>
-                  {errors.length > 0 ? (
-                    <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
-                      {errors.map((error) => <div key={error}>{error}</div>)}
-                    </div>
-                  ) : null}
                   <div>
                     <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                       <h5 className="text-sm font-semibold text-textPrimary">Commission Rate Table</h5>
                       <Button type="button" size="sm" variant="outline" onClick={() => updatePhase(phase.id, { tiers: [...phase.tiers, createHybridCommissionTier(phase.tiers, executionRankOptions)] })}>
                         <Plus className="h-4 w-4" />
-                        Add Rank
+                        Add Commission Tier
                       </Button>
                     </div>
                     <EditableTable headers={["Rank", "Commission Type", getHybridRateLabel(phase.commissionMethod), "Action"]} rows={phase.tiers} empty="No commission rates added.">{(row) => [
@@ -1282,8 +1303,33 @@ function parseNumericInput(value: string): NumericInputValue {
   return value === "" ? undefined : Number(value);
 }
 
+function NumericField({ value, onChange, percent, className }: {
+  value?: number;
+  onChange: (value: NumericInputValue) => void;
+  percent: boolean;
+  className: string;
+}) {
+  const [editing, setEditing] = useState(false);
+  const display = percent && !editing && value !== undefined && !rateError(value)
+    ? formatPercent(value).slice(0, -1)
+    : value ?? "";
+  return (
+    <input
+      type="number"
+      min="0"
+      max={percent ? 100 : undefined}
+      step={percent ? "0.0001" : "0.01"}
+      value={display}
+      onFocus={() => setEditing(true)}
+      onBlur={() => setEditing(false)}
+      onChange={(event) => onChange(parseNumericInput(event.target.value))}
+      className={className}
+    />
+  );
+}
+
 function NumberInput({ label, value, onChange, required, suffix }: { label: string; value?: number; onChange: (value: NumericInputValue) => void; required?: boolean; suffix?: string }) {
-  return <label className="block text-sm font-medium text-textPrimary"><FieldLabel label={label} required={required} /><span className="relative mt-1 block"><input type="number" min="0" step="0.01" value={value ?? ""} onChange={(event) => onChange(parseNumericInput(event.target.value))} className={`h-11 w-full rounded-lg border border-line bg-white px-3 text-sm transition focus:border-ink focus:outline-none focus:ring-1 focus:ring-ink ${suffix ? "pr-24" : "pr-3"}`} />{suffix ? <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-textSecondary">{suffix}</span> : null}</span></label>;
+  return <label className="block text-sm font-medium text-textPrimary"><FieldLabel label={label} required={required} /><span className="relative mt-1 block"><NumericField percent={suffix === "%"} value={value} onChange={onChange} className={`h-11 w-full rounded-lg border border-line bg-white pl-3 text-sm transition focus:border-ink focus:outline-none focus:ring-1 focus:ring-ink ${suffix ? "pr-8" : "pr-3"}`} />{suffix ? <span className="pointer-events-none absolute inset-y-0 right-3 flex w-3 items-center justify-center text-xs text-textSecondary">{suffix}</span> : null}</span></label>;
 }
 
 function CurrencyInput({ label, value, onChange, required, disabled, labelAction }: { label: string; value?: number; onChange: (value: NumericInputValue) => void; required?: boolean; disabled?: boolean; labelAction?: ReactNode }) {
@@ -1378,7 +1424,7 @@ function StaticCell({ value }: { value: string }) {
 }
 
 function NumberCell({ value, onChange, prefix, suffix }: { value?: number; onChange: (value: NumericInputValue) => void; prefix?: string; suffix?: string }) {
-  return <span className="relative block"><input type="number" min="0" step="0.01" value={value ?? ""} onChange={(event) => onChange(parseNumericInput(event.target.value))} className={`h-10 w-full min-w-28 rounded-lg border border-line px-2 text-sm ${prefix ? "pl-10" : ""} ${suffix ? "pr-8" : ""}`} />{prefix ? <span className="absolute left-2 top-1/2 -translate-y-1/2 text-xs text-textSecondary">{prefix}</span> : null}{suffix ? <span className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-textSecondary">{suffix}</span> : null}</span>;
+  return <span className="relative block"><NumericField percent={suffix === "%"} value={value} onChange={onChange} className={`h-10 w-full min-w-28 rounded-lg border border-line px-2 text-sm ${prefix ? "pl-10" : ""} ${suffix ? "pr-8" : ""}`} />{prefix ? <span className="absolute left-2 top-1/2 -translate-y-1/2 text-xs text-textSecondary">{prefix}</span> : null}{suffix ? <span className="pointer-events-none absolute inset-y-0 right-3 flex w-3 items-center justify-center text-xs text-textSecondary">{suffix}</span> : null}</span>;
 }
 
 function SelectCell({ value, options, onChange, getOptionLabel = getReferenceLabel }: { value: string; options: Array<string | SelectOption>; onChange: (value: string) => void; getOptionLabel?: (value: string) => string }) {
@@ -1427,166 +1473,30 @@ function updateRow<T extends { id: string }>(rows: T[], updateRows: (rows: T[]) 
 }
 
 function normalizeFormPlan(plan: TrustPlan): TrustPlan {
-  const isMyTrust = plan.id === "TP-MYTRUST" || plan.basicInfo.productName === "MyTrust";
   return {
     ...plan,
-    basicInfo: {
-      ...plan.basicInfo,
-      referencePrefix: plan.basicInfo.referencePrefix ?? "",
-      productDescription: isMyTrust ? "My Trust Product" : plan.basicInfo.productDescription,
-      minimumPlacement: isMyTrust ? 10000 : plan.basicInfo.minimumPlacement,
-      placementIncrement: isMyTrust ? undefined : plan.basicInfo.placementIncrement,
-      noMaximum: isMyTrust ? true : plan.basicInfo.noMaximum,
-      maximumPlacement: isMyTrust || plan.basicInfo.noMaximum ? undefined : plan.basicInfo.maximumPlacement,
-      fundManagementPeriod: isMyTrust ? 2 : plan.basicInfo.fundManagementPeriod,
-      fundManagementPeriodUnit: isMyTrust ? "Years" : plan.basicInfo.fundManagementPeriodUnit,
-      executionRanks: plan.basicInfo.executionRanks?.length ? plan.basicInfo.executionRanks : fallbackExecutionRankOptions.map((option) => option.value)
-    },
-    paymentConfig: {
-      ...plan.paymentConfig,
-      paymentFrequency: isMyTrust ? "One-Off" : plan.paymentConfig.paymentFrequency
-    },
-    tenureConfig: {
-      ...plan.tenureConfig,
-      lockInPeriod: isMyTrust ? 2 : plan.tenureConfig.lockInPeriod,
-      lockInPeriodUnit: isMyTrust ? "Years" : plan.tenureConfig.lockInPeriodUnit,
-      allowEarlyWithdrawal: isMyTrust ? true : plan.tenureConfig.allowEarlyWithdrawal,
-      earlyWithdrawalFeeType: isMyTrust ? "Percentage" : plan.tenureConfig.earlyWithdrawalFeeType,
-      earlyWithdrawalFeeValue: isMyTrust ? 30 : plan.tenureConfig.earlyWithdrawalFeeValue
-    },
-    returnConfig: {
-      ...plan.returnConfig,
-      method: enabledReturnMethods.includes(plan.returnConfig.method as ReturnMethod) ? plan.returnConfig.method : defaultReturnMethod,
-      matrixTiers: isMyTrust ? createMyTrustMatrixTiers() : plan.returnConfig.matrixTiers
-    },
-    payoutConfig: {
-      ...plan.payoutConfig,
-      payoutFrequency: isMyTrust ? "Quarterly" : normalizePayoutFrequency(plan.payoutConfig.payoutFrequency),
-      calculationStart: "From Commencement Date",
-      allowDividendRedeposit: isMyTrust ? false : plan.payoutConfig.allowDividendRedeposit
-    },
-    hasBonusReturn: isMyTrust ? false : plan.hasBonusReturn,
-    bonusRules: isMyTrust ? [] : plan.bonusRules.map((rule) => ({ ...rule, triggerType: normalizeBonusTriggerType(rule.triggerType), calculationBasis: normalizeBonusCalculationBasis(rule.calculationBasis) })),
-    commissionConfig: {
-      ...plan.commissionConfig,
-      method: enabledCommissionMethods.includes(plan.commissionConfig.method as CommissionMethod) ? plan.commissionConfig.method : defaultCommissionMethod,
-      oneOff: { tiers: isMyTrust ? createMyTrustCommissionTiers(plan.id) : normalizeCommissionTiers(plan.commissionConfig.oneOff.tiers) },
-      monthly: { ...plan.commissionConfig.monthly, tiers: normalizeCommissionTiers(plan.commissionConfig.monthly.tiers) },
-      yearly: { years: plan.commissionConfig.yearly.years.map((year) => ({ ...year, tiers: normalizeCommissionTiers(year.tiers) })) },
-      multiYear: { plans: plan.commissionConfig.multiYear.plans.map((commissionPlan) => ({ ...commissionPlan, years: commissionPlan.years.map((year) => ({ ...year, tiers: normalizeCommissionTiers(year.tiers) })) })) },
-      hybrid: { phases: plan.commissionConfig.hybrid.phases.map((phase) => ({ ...phase, tiers: normalizeCommissionTiers(phase.tiers) })) }
-    },
-    commissionRules: {
-      ...plan.commissionRules,
-      calculationBasis: "Gross Placement Amount",
-      rankDetermination: "Rank at Completed"
-    },
-    hasComplimentaryBenefits: isMyTrust ? true : plan.hasComplimentaryBenefits,
-    benefits: isMyTrust ? createMyTrustBenefitTiers() : plan.benefits.map((benefit) => ({ ...benefit, maximumPlacement: benefit.noMaximum ? undefined : benefit.maximumPlacement, fulfilmentMethod: normalizeFulfilmentMethod(benefit.fulfilmentMethod) })),
+    bonusRules: plan.bonusRules.map((rule) => ({
+      ...rule,
+      triggerType: normalizeBonusTriggerType(rule.triggerType),
+      calculationBasis: normalizeBonusCalculationBasis(rule.calculationBasis)
+    })),
+    benefits: plan.benefits.map((benefit) => ({
+      ...benefit,
+      maximumPlacement: benefit.noMaximum ? undefined : benefit.maximumPlacement,
+      fulfilmentMethod: normalizeFulfilmentMethod(benefit.fulfilmentMethod)
+    })),
     fees: createStaticFeeRules(plan.fees)
   };
 }
 
 function createCommissionTier(rankOptions: RankOption[]): CommissionTier {
   const rank = rankOptions[0]?.value ?? "";
-  return { id: createId("COMM"), rank, commissionType: rank === "TR" ? "PERSONAL" : "OVERRIDING", rate: 0 };
-}
-
-function createMyTrustMatrixTiers(): MatrixTier[] {
-  return [
-    { id: "TP-MYTRUST-MATRIX-1", minimumPlacement: 10000, maximumPlacement: 99999.99, noMaximum: false, yearlyRates: { 1: 8, 2: 8 } },
-    { id: "TP-MYTRUST-MATRIX-2", minimumPlacement: 100000, maximumPlacement: 249999.99, noMaximum: false, yearlyRates: { 1: 8, 2: 9 } },
-    { id: "TP-MYTRUST-MATRIX-3", minimumPlacement: 250000, maximumPlacement: 499999.99, noMaximum: false, yearlyRates: { 1: 8, 2: 9.5 } },
-    { id: "TP-MYTRUST-MATRIX-4", minimumPlacement: 500000, maximumPlacement: 999999.99, noMaximum: false, yearlyRates: { 1: 8, 2: 10 } },
-    { id: "TP-MYTRUST-MATRIX-5", minimumPlacement: 1000000, noMaximum: true, yearlyRates: { 1: 9, 2: 11 } }
-  ];
-}
-
-function createMyTrustCommissionTiers(planId: string): CommissionTier[] {
-  return [
-    { id: `${planId}-TR`, rank: "TR", commissionType: "PERSONAL", rate: 5 },
-    { id: `${planId}-TM`, rank: "TM", commissionType: "OVERRIDING", rate: 0.3 },
-    { id: `${planId}-TD`, rank: "TD", commissionType: "OVERRIDING", rate: 0.2 },
-    { id: `${planId}-GTD`, rank: "GTD", commissionType: "OVERRIDING", rate: 0.1 },
-    { id: `${planId}-CTD`, rank: "CTD", commissionType: "OVERRIDING", rate: 0.05 }
-  ];
-}
-
-function createMyTrustBenefitTiers(): BenefitTier[] {
-  return [
-    { id: "TP-MYTRUST-BENEFIT-1", minimumPlacement: 100000, maximumPlacement: 249999.99, noMaximum: false, benefitName: "Free Insurance Trust", benefitValue: 1800, fulfilmentMethod: "Manual" },
-    { id: "TP-MYTRUST-BENEFIT-2", minimumPlacement: 250000, maximumPlacement: 499999.99, noMaximum: false, benefitName: "Free Hybrid Trust", benefitValue: 4800, fulfilmentMethod: "Manual" },
-    { id: "TP-MYTRUST-BENEFIT-3", minimumPlacement: 500000, maximumPlacement: 999999.99, noMaximum: false, benefitName: "Free Private Trust", benefitValue: 30000, fulfilmentMethod: "Manual" },
-    { id: "TP-MYTRUST-BENEFIT-4", minimumPlacement: 1000000, noMaximum: true, benefitName: "Free Private Trust + Premium Will", benefitValue: 35000, fulfilmentMethod: "Manual" }
-  ];
+  return { id: createId("COMM"), rank, commissionType: rank === "TR" ? "PERSONAL" : "OVERRIDING", rate: undefined };
 }
 
 function createHybridCommissionTier(tiers: CommissionTier[], rankOptions: RankOption[]): CommissionTier {
   const nextRank = rankOptions.find((rank) => !tiers.some((tier) => tier.rank === rank.value))?.value ?? rankOptions[0]?.value ?? "";
-  return { id: createId("COMM"), rank: nextRank, commissionType: nextRank === "TR" ? "PERSONAL" : "OVERRIDING", rate: 0 };
-}
-
-function getHybridRateLabel(method: string) {
-  if (method === "Monthly Recurring Commission") return "Rate (% / Month)";
-  if (method === "Yearly Commission") return "Rate (% / Year)";
-  return "Rate (%)";
-}
-
-function HybridPhaseSummary({ phase }: { phase: CommissionPhase }) {
-  const total = sumRates(phase.tiers);
-  if (phase.commissionMethod === "Monthly Recurring Commission") {
-    return (
-      <div className="grid gap-2 rounded-lg bg-soft p-4 text-sm sm:grid-cols-2">
-        <SummaryValue label="Total / Month" value={`${formatRate(total, 3)}%`} />
-        <SummaryValue label="Annual Equivalent" value={`${formatRate(total * 12, 2)}%`} />
-      </div>
-    );
-  }
-  return (
-    <div className="rounded-lg bg-soft p-4 text-sm">
-      <SummaryValue label={phase.commissionMethod === "Yearly Commission" ? "Total / Year" : "Maximum Total Commission"} value={`${formatRate(total, 2)}%`} />
-    </div>
-  );
-}
-
-function SummaryValue({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-center justify-between gap-4">
-      <span className="font-semibold text-textSecondary">{label}</span>
-      <span className="font-semibold text-textPrimary">{value}</span>
-    </div>
-  );
-}
-
-function getHybridCommissionErrors(phases: CommissionPhase[]) {
-  return phases.flatMap((phase) => getHybridPhaseErrors(phases, phase));
-}
-
-function getHybridPhaseErrors(phases: CommissionPhase[], phase: CommissionPhase) {
-  const errors: string[] = [];
-  if (phase.fromYear === undefined) errors.push("From Year is required.");
-  if (phase.toYear === undefined) errors.push("To Year is required.");
-  if (Number(phase.fromYear ?? 0) < 1) errors.push("From Year must be 1 or higher.");
-  if (phase.toYear !== undefined && phase.fromYear !== undefined && phase.toYear < phase.fromYear) errors.push("To Year must be greater than or equal to From Year.");
-  if (phases.some((item) => item.id !== phase.id && yearsOverlap(phase, item))) errors.push("Commission phases must not overlap.");
-  if (phase.tiers.length === 0) errors.push("Add at least one commission rate row.");
-  if (hasDuplicateRanks(phase.tiers)) errors.push("Rank cannot be duplicated within the same phase.");
-  if (phase.tiers.some((tier) => Number(tier.rate ?? 0) < 0)) errors.push("Rate must be 0 or higher.");
-  return errors;
-}
-
-function yearsOverlap(a: CommissionPhase, b: CommissionPhase) {
-  if (a.fromYear === undefined || a.toYear === undefined || b.fromYear === undefined || b.toYear === undefined) return false;
-  return a.fromYear <= b.toYear && b.fromYear <= a.toYear;
-}
-
-function hasDuplicateRanks(tiers: CommissionTier[]) {
-  const ranks = tiers.map((tier) => tier.rank).filter(Boolean);
-  return new Set(ranks).size !== ranks.length;
-}
-
-function formatRate(value: number, digits: number) {
-  return Number(value || 0).toFixed(digits);
+  return { id: createId("COMM"), rank: nextRank, commissionType: nextRank === "TR" ? "PERSONAL" : "OVERRIDING", rate: undefined };
 }
 
 function createId(prefix: string) {
@@ -1603,19 +1513,11 @@ function createYearRateMap(yearCount: number) {
   return Object.fromEntries(Array.from({ length: yearCount }, (_, index) => [index + 1, 0]));
 }
 
-function sumRates(tiers: CommissionTier[]) {
-  return tiers.reduce((sum, tier) => sum + Number(tier.rate || 0), 0);
-}
-
-function validateForActivation(plan: TrustPlan): ValidationItem[] {
-  return validateStepCompletion(plan);
-}
-
 function createActivationJson(plan: TrustPlan) {
   return buildTrustPlanPayload(plan);
 }
 
-function validateStepCompletion(plan: TrustPlan): ValidationItem[] {
+function validateStepCompletion(plan: TrustPlan, ranks: RankOption[], originalStatus?: TrustPlanStatus): ValidationItem[] {
   const errors: ValidationItem[] = [];
   const add = (key: string, message: string, step: number) => errors.push({ key, message, step });
   if (!plan.basicInfo.productName.trim()) add("productName", "Product Name is required.", 0);
@@ -1638,19 +1540,25 @@ function validateStepCompletion(plan: TrustPlan): ValidationItem[] {
   if (plan.tenureConfig.allowEarlyWithdrawal && !plan.tenureConfig.earlyWithdrawalFeeType) add("earlyWithdrawalFeeType", "Early Withdrawal Fee Type is required when early withdrawal is allowed.", 2);
   if (plan.tenureConfig.allowEarlyWithdrawal && plan.tenureConfig.earlyWithdrawalFeeValue === undefined) add("earlyWithdrawalFeeValue", "Early Withdrawal Fee Value is required when early withdrawal is allowed.", 2);
   if (plan.tenureConfig.allowEarlyWithdrawal && Number(plan.tenureConfig.earlyWithdrawalFeeValue ?? 0) < 0) add("earlyWithdrawalFeeNegative", "Early Withdrawal Fee Value cannot be negative.", 2);
-  if (!plan.returnConfig.method) add("returnMethod", "Return Method is required.", 3);
-  if (!hasValidReturnRule(plan)) add("returnRule", "At least one valid return rule is required.", 3);
-  validatePlacementTiers(plan.returnConfig.matrixTiers, "matrixTier", 3, add);
-  validateMatrixRates(plan, add);
+  const statusError = draftError(plan, originalStatus);
+  if (statusError) add("draftStatus", statusError, 0);
+  if (plan.returnConfig.method === "Fixed Rate") {
+    const { annualRate, calculationBasis } = plan.returnConfig.fixedRate;
+    const error = rateError(annualRate);
+    if (error) add("annualRate", `Annual Return Rate ${error}`, 3);
+    if (calculationBasis !== "Original Investment Amount") add("fixedBasis", "Select Original Investment Amount as the Calculation Basis.", 3);
+  } else if (plan.returnConfig.method === "Investment + Period Tier Rate") {
+    if (!plan.returnConfig.matrixTiers.length) add("returnRule", "Add at least one matrix tier.", 3);
+    validatePlacementTiers(plan.returnConfig.matrixTiers, "matrixTier", 3, add);
+    validateMatrixRates(plan, add);
+  } else {
+    add("returnMethod", "Select a supported return method.", 3);
+  }
   if (!plan.payoutConfig.payoutFrequency) add("payoutFrequency", "Payout Frequency is required.", 4);
   if (!plan.payoutConfig.calculationStart) add("payoutCalculationStart", "Payout Calculation Start is required.", 4);
   if (plan.hasBonusReturn) validateBonusRules(plan.bonusRules, add);
-  if (!plan.commissionConfig.enabled) add("commissionEnabled", "Commission Configuration is required.", 6);
-  if (plan.commissionConfig.enabled && !plan.commissionConfig.method) add("commissionMethod", "Commission Method is required.", 6);
-  if (plan.commissionConfig.enabled && !hasValidCommission(plan)) {
-    add("commissionConfig", "Valid commission configuration is required.", 6);
-  }
-  validateCommissionTiers(plan.commissionConfig.oneOff.tiers, add);
+  commissionErrors(plan.commissionConfig, ranks.map(rank => rank.value))
+    .forEach((message, index) => add(`commission-${index}`, message, 6));
   if (plan.commissionRules.calculationBasis !== "Gross Placement Amount") add("commissionBasis", "Commission Calculation Basis must be Gross Placement Amount.", 7);
   if (!plan.commissionRules.rankDetermination) add("rankDeterminationRequired", "Rank Determination is required.", 7);
   if (plan.commissionRules.rankDetermination && plan.commissionRules.rankDetermination !== "Rank at Completed") add("rankDetermination", "Rank Determination must be Rank at Completed.", 7);
@@ -1712,19 +1620,9 @@ function validateMatrixRates(plan: TrustPlan, add: (key: string, message: string
   plan.returnConfig.matrixTiers.forEach((tier, tierIndex) => {
     Array.from({ length: yearCount }, (_, index) => index + 1).forEach((year) => {
       const rate = tier.yearlyRates[year];
-      if (rate === undefined || rate === null || Number.isNaN(Number(rate))) add(`matrix-rate-${tierIndex}-${year}`, `Matrix Tier ${tierIndex + 1}: Year ${year} rate is required.`, 3);
-      if (Number(rate) < 0) add(`matrix-rate-negative-${tierIndex}-${year}`, `Matrix Tier ${tierIndex + 1}: Year ${year} rate cannot be negative.`, 3);
+      const error = rateError(rate);
+      if (error) add(`matrix-rate-${tierIndex}-${year}`, `Matrix Tier ${tierIndex + 1}: Year ${year} rate ${error}`, 3);
     });
-  });
-}
-
-function validateCommissionTiers(tiers: CommissionTier[], add: (key: string, message: string, step: number) => void) {
-  const ranks = tiers.map((tier) => tier.rank).filter(Boolean);
-  if (new Set(ranks).size !== ranks.length) add("commissionDuplicateRanks", "Duplicate rank configuration is not allowed for one-off commission.", 6);
-  tiers.forEach((tier, index) => {
-    if (!tier.rank) add(`commissionRank-${index}`, `Commission Tier ${index + 1}: Rank is required.`, 6);
-    if (!tier.commissionType) add(`commissionType-${index}`, `Commission Tier ${index + 1}: Commission Type is required.`, 6);
-    if (Number(tier.rate ?? 0) < 0) add(`commissionRate-${index}`, `Commission Tier ${index + 1}: Commission Rate cannot be negative.`, 6);
   });
 }
 
@@ -1741,27 +1639,6 @@ function getFirstIncompleteStepBefore(errors: ValidationItem[], targetStep: numb
     if (errors.some((error) => error.step === step)) return step;
   }
   return null;
-}
-
-function hasValidReturnRule(plan: TrustPlan) {
-  const method = plan.returnConfig.method;
-  if (method === "Fixed Rate") return Boolean(plan.returnConfig.fixedRate.annualRate);
-  if (method === "Investment Tier Rate") return plan.returnConfig.investmentTiers.some((tier) => Number(tier.annualRate ?? 0) > 0);
-  if (method === "Period / Year Tiered Rate") return plan.returnConfig.periodRates.some((tier) => Number(tier.returnRate ?? 0) > 0);
-  if (method === "Investment + Period Tier Rate") return plan.returnConfig.matrixTiers.some((tier) => Object.values(tier.yearlyRates).some((rate) => Number(rate) > 0));
-  if (method === "Fixed Rate + Bonus") return Boolean(plan.returnConfig.fixedBonus.baseAnnualRate);
-  if (method === "Redeposit / Accumulated Return") return Boolean(plan.returnConfig.redeposit.baseAnnualRate);
-  return false;
-}
-
-function hasValidCommission(plan: TrustPlan) {
-  const config = plan.commissionConfig;
-  if (config.method === "One-Off Commission") return config.oneOff.tiers.some((tier) => Number(tier.rate ?? 0) > 0);
-  if (config.method === "Monthly Recurring Commission") return config.monthly.tiers.some((tier) => Number(tier.rate ?? 0) > 0);
-  if (config.method === "Yearly Commission") return config.yearly.years.some((year) => year.tiers.some((tier) => Number(tier.rate ?? 0) > 0));
-  if (config.method === "Multi-Year Tiered Commission") return config.multiYear.plans.some((plan) => plan.years.some((year) => year.tiers.some((tier) => Number(tier.rate ?? 0) > 0)));
-  if (config.method === "Hybrid Commission") return getHybridCommissionErrors(config.hybrid.phases).length === 0;
-  return false;
 }
 
 function formatCurrency(value?: number) {
@@ -1784,10 +1661,6 @@ function formatUnitValue(value: number | undefined, unit: string) {
 function formatNumber(value?: number) {
   if (value === undefined || value === null || Number.isNaN(Number(value))) return "-";
   return String(value);
-}
-
-function formatPercent(value?: number) {
-  return `${Number(value ?? 0).toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
 }
 
 function formatBoolean(value: boolean) {
@@ -1828,8 +1701,7 @@ const rankLabels: Record<string, string> = {
   CTD: "Chief Trust Director"
 };
 const commissionTypeOptions = ["PERSONAL", "OVERRIDING"];
-const hybridCommissionMethodOptions = ["One-Off Commission", "Monthly Recurring Commission", "Yearly Commission"];
-const calculationBasisOptions = ["Original Investment Amount", "Current Balance", "Daily Balance", "Accumulated Balance"];
+const calculationBasisOptions = ["Original Investment Amount"];
 const fallbackExecutionRankOptions: RankOption[] = [
   { label: "Saving Trust Representative", value: "STR" },
   { label: "Trust Representative", value: "TR" },
@@ -1891,20 +1763,6 @@ function getLookupErrorMessage(error: unknown, fallback: string) {
 
 function getRankLabel(value: string) {
   return rankLabels[value] ?? value;
-}
-
-function normalizeCommissionType(value: string): CommissionTier["commissionType"] {
-  return toReferenceCode(value) === "OVERRIDING" ? "OVERRIDING" : "PERSONAL";
-}
-
-function normalizeCommissionTiers(tiers: CommissionTier[] = []): CommissionTier[] {
-  return tiers.map((tier) => ({ ...tier, commissionType: normalizeCommissionType(tier.commissionType) }));
-}
-
-function normalizePayoutFrequency(value: string): TrustPlan["payoutConfig"]["payoutFrequency"] {
-  return payoutFrequencyOptions.includes(value as Exclude<TrustPlan["payoutConfig"]["payoutFrequency"], "">)
-    ? value as TrustPlan["payoutConfig"]["payoutFrequency"]
-    : "";
 }
 
 function normalizeBonusTriggerType(value: string) {

@@ -9,6 +9,7 @@ interface ApiEnvelope<TData> {
 }
 
 export interface TrustProductListParams {
+  ForApplication?: boolean;
   Search?: string;
   ProductCategory?: string;
   Status?: string;
@@ -36,6 +37,7 @@ export interface TrustProductListItem {
 }
 
 export interface TrustProductListResponse {
+  ExecutionRankCode?: string | null;
   TotalRecords: number;
   TotalPages: number;
   CurrentPage: number;
@@ -49,10 +51,9 @@ export interface CreateTrustPlanResponse {
 
 export type UpdateTrustPlanResponse = CreateTrustPlanResponse;
 
-export interface TrustProductDetailsResponse {
-  ProductCode: string;
-  Steps: Record<string, unknown>;
-}
+export type TrustProductDetailsResponse =
+  | { ProductCode: string; Steps: Record<string, unknown> }
+  | { productCode: string; steps: Record<string, unknown> };
 
 export const trustPlanApi = {
   async createTrustPlan(data: TrustPlanRequestDto) {

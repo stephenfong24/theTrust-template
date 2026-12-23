@@ -1,5 +1,5 @@
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, ArrowRight, CheckCircle2, Copy, Download, ExternalLink, FileText, Loader2, Plus, Trash2, UploadCloud } from "lucide-react";
+import { ArrowLeft, ArrowRight, CheckCircle2, Copy, Download, ExternalLink, FileText, Loader2, Lock, Plus, Trash2, UploadCloud } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import { PageHeader } from "../components/common/PageHeader";
 import { ConfirmDialog } from "../components/common/ConfirmDialog";
@@ -8,9 +8,11 @@ import { DatePickerInput } from "../components/forms/DatePickerInput";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { lookupApi, type BankLookupItem, type CountryLookupItem, type RelationshipLookupItem } from "../api/lookupApi";
-import { trustApplicationApi, type TrustApplicationDetail, type TrustApplicationGeneratedDocument, type TrustApplicationPlanDetail, type TrustApplicationStepResult, type TrustMalaysiaIcExtractionResult, type TrustMalaysiaIcFieldResult, type TrustMalaysiaIcSource } from "../api/trustApplicationApi";
-import { trustPlanApi, type TrustProductListItem } from "../api/trustPlanApi";
-import { trustPlanMockData } from "../data/trustPlanMockData";
+import { trustApplicationApi, type TrustApplicationDetail, type TrustApplicationGeneratedDocument, type TrustApplicationStepResult, type TrustMalaysiaIcExtractionResult, type TrustMalaysiaIcFieldResult, type TrustMalaysiaIcSource } from "../api/trustApplicationApi";
+import {
+  formatPlacement, loadEligiblePlans, originalPlan, placementError, planError, planPeriod,
+  type ApplicationTrustPlanOption
+} from "../utils/trustApplicationPlan";
 import { useAuth } from "../hooks/useAuth";
 import {
   defaultTrustAllocationType,
@@ -21,7 +23,7 @@ import {
 import { notifyError, notifySuccess } from "../services/notificationService";
 import {
   getSubmissionNetworkSnapshotDisplay,
-  hasSubmissionNetworkSnapshot,
+  resolveSubmissionNetworkReference,
   mapSubmissionNetworkOptions,
   parseSubmissionNetworkReferenceId,
   type SubmissionNetworkSelectOption
@@ -53,17 +55,7 @@ type StepSlug = (typeof steps)[number]["slug"];
 type OcrConfidenceScores = Record<string, number>;
 type SelectOption = { value: string; label: string };
 const emptySelectOptions: SelectOption[] = [{ value: "", label: "Please select" }];
-type ApplicationTrustPlanOption = {
-  productCode: string;
-  productName: string;
-  productCategory: string;
-  minimumPlacement: number;
-  placementIncrement: number | null;
-  maximumPlacement: number | null;
-  payoutFrequency: string;
-  allowDividendRedeposit: boolean | undefined;
-  productStatus: string;
-};
+
 type TrustApplicationNetworkInfo = {
   ReferenceID?: number | string | null;
   NetworkType?: string | null;
@@ -508,6 +500,13 @@ function createEmptySupportingDocuments(): SupportingDocumentDraft[] {
 }
 
 export function TrustApplicationPage() {
+  const { applicationId = newApplicationId } = useParams();
+  const { session } = useAuth();
+  // Keep step navigation within one draft, but isolate application and login lifetimes.
+  return <ApplicationWizard key={JSON.stringify([applicationId, session?.userId, session?.role, session?.loginTime])} />;
+}
+
+function ApplicationWizard() {
   const { applicationId = newApplicationId, step = "personal-details" } = useParams();
   const navigate = useNavigate();
   const { session } = useAuth();
@@ -527,7 +526,16 @@ export function TrustApplicationPage() {
   const [relationshipOptions, setRelationshipOptions] = useState<SelectOption[]>(fallbackRelationshipOptions);
   const [specialCircumstanceRelationshipOptions, setSpecialCircumstanceRelationshipOptions] = useState<SelectOption[]>(emptySelectOptions);
   const [allocationTypeLabels, setAllocationTypeLabels] = useState(new Map<number, string>());
-  const [trustPlanOptions, setTrustPlanOptions] = useState<ApplicationTrustPlanOption[]>([]);
+  const [eligiblePlans, setEligiblePlans] = useState<ApplicationTrustPlanOption[]>([]);
+  const [lockedPlan, setLockedPlan] = useState<ApplicationTrustPlanOption>();
+  const [loadError, setLoadError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
+  const active = useRef(false);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const [applicationNetwork, setApplicationNetwork] = useState<TrustApplicationNetworkInfo | null>(null);
   const [bookingFormDocument, setBookingFormDocument] = useState<TrustApplicationGeneratedDocument | null>(null);
   const [payloadPreview, setPayloadPreview] = useState<PayloadPreview | null>(null);
@@ -537,7 +545,7 @@ export function TrustApplicationPage() {
   const currentStepNumber = currentStep ? getStepNumber(currentStep.slug) : 1;
   const isRejectedApplication = normalizeApplicationStatus(workflow.applicationStatus) === "REJECTED";
   const isSubmittedAgentApplication = isAgent && Boolean(workflow.applicationStatus && workflow.applicationStatus !== "NEW" && workflow.applicationStatus !== "DRAFT");
-  const isReviewSubmitDisabled = userRole !== "AG" || isSubmittedAgentApplication;
+
   const createSubmissionNetworkOptions = useMemo(
     () => mapSubmissionNetworkOptions(session?.referenceCodes ?? session?.ReferenceCodes),
     [session?.ReferenceCodes, session?.referenceCodes]
@@ -553,21 +561,49 @@ export function TrustApplicationPage() {
     ((userRole === "SA" || userRole === "AD") && adminEditableApplicationStatuses.has(normalizeApplicationStatus(workflow.applicationStatus)));
   const isTerminalAdminEdit = (userRole === "SA" || userRole === "AD") && terminalTrustApplicationStatuses.has(normalizeApplicationStatus(workflow.applicationStatus));
 
+  const trustPlanOptions = isNewApplication ? eligiblePlans : lockedPlan ? [lockedPlan] : [];
+  const selectedPlan = isNewApplication ? eligiblePlans.find(plan => plan.productCode === draft.trustPlanId) : lockedPlan;
+  const configurationError = isTerminalAdminEdit && lockedPlan ? "" : planError(selectedPlan);
+  const reviewError = configurationError || (step === "review" && selectedPlan && !isTerminalAdminEdit
+    ? placementError(draft.trustAssetAmount, selectedPlan) || proceedsError(draft.guaranteedReturnInstruction, selectedPlan)
+    : "");
+  const isReviewSubmitDisabled = userRole !== "AG" || isSubmittedAgentApplication || Boolean(reviewError) || !lockedPlan;
+
+  useEffect(() => {
+    if (!isNewApplication || !isAgent) return;
+    let current = true;
+    setLoading(true);
+    setLoadError("");
+    setEligiblePlans([]);
+    loadEligiblePlans().then(plans => {
+      if (!current) return;
+      setEligiblePlans(plans);
+      setDraft(previous => ({
+        ...previous,
+        trustPlanId: previous.trustPlanId
+          ? plans.find(plan => plan.productCode === previous.trustPlanId)?.productCode || ""
+          : plans.length === 1 ? plans[0].productCode : ""
+      }));
+    }).catch(error => {
+      if (!current) return;
+      const message = getLookupErrorMessage(error, "Unable to load eligible Trust Plans.");
+      setLoadError(message);
+      notifyError(message, "trust-application-trust-plan-lookup");
+    }).finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, [attempt, isAgent, isNewApplication]);
+
   useEffect(() => {
     let mounted = true;
 
     async function loadTrustApplicationLookups() {
-      const [countriesResult, banksResult, relationshipsResult, specialCircumstanceRelationshipsResult, allocationTypesResult, trustProductsResult] = await Promise.allSettled([
+      const [countriesResult, banksResult, relationshipsResult, specialCircumstanceRelationshipsResult, allocationTypesResult] = await Promise.allSettled([
         lookupApi.getCountryList(),
         lookupApi.getBankList(),
         lookupApi.getRelationshipList(),
         lookupApi.getSpecialCircumstancesRelationshipList(),
-        lookupApi.getAssetAllocationTypeList(),
-        trustPlanApi.getTrustProductList({
-          Status: "ACTIVE",
-          Page: 1,
-          PageSize: 100
-        })
+        lookupApi.getAssetAllocationTypeList()
+
       ]);
       if (!mounted) return;
 
@@ -613,13 +649,6 @@ export function TrustApplicationPage() {
         notifyError(getLookupErrorMessage(allocationTypesResult.reason, "Unable to load allocation types."), "trust-application-allocation-type-lookup");
       }
 
-      if (trustProductsResult.status === "fulfilled") {
-        const mappedTrustPlans = mapTrustProductOptions(trustProductsResult.value.Records);
-        setTrustPlanOptions(mappedTrustPlans);
-      } else {
-        notifyError(getLookupErrorMessage(trustProductsResult.reason, "Unable to load active trust product list."), "trust-application-trust-plan-lookup");
-        setTrustPlanOptions(mapMockTrustPlanOptions());
-      }
     }
 
     loadTrustApplicationLookups();
@@ -633,36 +662,32 @@ export function TrustApplicationPage() {
     let mounted = true;
     const trustId = parseTrustApplicationId(applicationId);
 
-    setDraft(loadDraft(applicationId));
-    setWorkflow((currentWorkflow) => {
-      if (trustId && currentWorkflow.trustId === trustId) return currentWorkflow;
-
-      return {
-        trustId,
-        applicationStatus: applicationId === newApplicationId ? "NEW" : "",
-        currentStep: applicationId === newApplicationId ? 1 : 0,
-        lastCompletedStep: 0
-      };
-    });
-    setApplicationNetwork(null);
-    setBookingFormDocument(null);
-
-    if (!trustId) return;
-
+    if (isNewApplication) return;
+    if (!trustId) {
+      setLoadError("Invalid application ID.");
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setLoadError("");
     const loadedTrustId = trustId;
 
     async function loadTrustApplication() {
       try {
-        const detail = await trustApplicationApi.getTrustApplication(loadedTrustId);
+        const detail = await loadMatchingApplication(loadedTrustId);
         if (!mounted) return;
-        setTrustPlanOptions((currentOptions) => mergeTrustPlanDetailOption(currentOptions, detail.TrustPlan));
+        setLockedPlan(originalPlan(detail));
         setApplicationNetwork(getTrustApplicationNetworkInfo(detail));
         setBookingFormDocument(getBookingFormDocument(detail));
         setWorkflow(mapDetailToWorkflow(detail));
         setDraft((currentDraft) => normalizeDraft({ ...currentDraft, ...mapTrustApplicationDetailToDraft(detail) }));
       } catch (error) {
         if (!mounted) return;
-        notifyError(error instanceof Error ? error.message : "Unable to load trust submission.", "trust-application-load");
+        const message = getLookupErrorMessage(error, "Unable to load trust submission.");
+        setLoadError(message);
+        notifyError(message, "trust-application-load");
+      } finally {
+        if (mounted) setLoading(false);
       }
     }
 
@@ -671,7 +696,7 @@ export function TrustApplicationPage() {
     return () => {
       mounted = false;
     };
-  }, [applicationId]);
+  }, [applicationId, attempt, isNewApplication]);
 
   useEffect(() => {
     if (!isBankLookupReady) return;
@@ -693,15 +718,11 @@ export function TrustApplicationPage() {
   }, [bankOptions, isBankLookupReady]);
 
   useEffect(() => {
-    if (!trustPlanOptions[0]) return;
-
-    const isSelectedPlanAvailable = trustPlanOptions.some((plan) => plan.productCode === draft.trustPlanId);
-    const shouldSelectDefaultPlan = !draft.trustPlanId || (applicationId === newApplicationId && !isSelectedPlanAvailable);
-
-    if (shouldSelectDefaultPlan) {
-      setDraft((currentDraft) => ({ ...currentDraft, trustPlanId: trustPlanOptions[0].productCode }));
-    }
-  }, [applicationId, draft.trustPlanId, trustPlanOptions]);
+    if (!canEditExistingApplication || isTerminalAdminEdit || lockedPlan?.allowDividendRedeposit !== false ||
+        draft.guaranteedReturnInstruction !== redepositTrustAssetOption) return;
+    setDraft(previous => ({ ...previous, guaranteedReturnInstruction: "" }));
+    notifyError("Dividend redeposit is not available for the selected Trust Plan. Please select a trust proceeds option.", "trust-application-redeposit");
+  }, [canEditExistingApplication, draft.guaranteedReturnInstruction, isTerminalAdminEdit, lockedPlan]);
 
   useEffect(() => {
     if (!isNewApplication || createSubmissionNetworkOptions.length !== 1 || draft.referenceId) return;
@@ -710,6 +731,13 @@ export function TrustApplicationPage() {
 
   if (applicationId === newApplicationId && session?.role !== "AG") return <Navigate to="/access-denied" replace />;
   if (!currentStep) return <Navigate to={`/trust/applications/${applicationId}/personal-details`} replace />;
+  const retry = () => setAttempt(value => value + 1);
+  if (!isNewApplication && (loading || loadError || !lockedPlan)) {
+    return <Section title="Plan">{loading ? <p role="status">Loading Trust Plan...</p> :
+      <div role="alert">{loadError || "The original Trust Plan is missing or does not match this application."}
+        <Button type="button" variant="outline" onClick={retry}>Retry</Button>
+      </div>}</Section>;
+  }
   if (!isNewApplication && workflow.applicationStatus && !canEditExistingApplication) return <Navigate to="/access-denied" replace />;
   if (isAgent && !isStepAccessibleForRole(currentStepNumber, workflow, userRole, applicationId)) {
     return <Navigate to={`/trust/applications/${applicationId}/${getStepSlug(getFirstAccessibleStepNumber(workflow, userRole, applicationId))}`} replace />;
@@ -728,19 +756,26 @@ export function TrustApplicationPage() {
     return <Navigate to={`/trust/applications/${workflow.trustId ? String(workflow.trustId) : applicationId}/supporting-documents`} replace />;
   }
 
-  const saveDraft = async (nextStep?: StepSlug) => {
+  const saveDraft = async (nextStep?: StepSlug, draftToSubmit = draft) => {
+    if (isSaving) return;
     if (!canEditExistingApplication) {
       notifyError("You are not allowed to edit this trust submission.", "trust-application-edit-locked");
       return;
     }
 
     const trustId = workflow.trustId ?? parseTrustApplicationId(applicationId);
+    if (loading || loadError || !selectedPlan || configurationError || (!isNewApplication && !trustId)) {
+      notifyError(loadError || configurationError || "Trust Plan is unavailable.", "trust-application-plan");
+      return;
+    }
     const isCreatingTrustApplication = currentStep.slug === "personal-details" && !trustId;
     setIsSaving(true);
     try {
-      const draftToSave = await uploadPendingSupportingDocumentsIfNeeded(currentStep.slug, trustId, draft, setDraft);
-      const payload = buildTrustApplicationStepPayload(currentStep.slug, trustId, draftToSave, trustPlanOptions);
+      const draftToSave = await uploadPendingSupportingDocumentsIfNeeded(currentStep.slug, trustId, draftToSubmit, setDraft);
+      const payload = buildTrustApplicationStepPayload(currentStep.slug, trustId, draftToSave, selectedPlan.productCode);
+      if (!active.current) return;
       const result = await trustApplicationApi.saveStep(getStepNumber(currentStep.slug), payload);
+      if (!active.current) return;
       const nextWorkflow = mapStepResultToWorkflow(result);
       const workflowToApply = isCreatingTrustApplication && nextStep
         ? {
@@ -753,10 +788,11 @@ export function TrustApplicationPage() {
       const savedApplicationId = String(result.TrustID);
       let savedDraft = draftToSave;
 
-      if (currentStep.slug === "personal-details") {
+      if (!isCreatingTrustApplication && currentStep.slug === "personal-details") {
         try {
-          const detail = await trustApplicationApi.getTrustApplication(result.TrustID);
-          setTrustPlanOptions((currentOptions) => mergeTrustPlanDetailOption(currentOptions, detail.TrustPlan));
+          const detail = await loadMatchingApplication(result.TrustID);
+          if (!active.current) return;
+          setLockedPlan(originalPlan(detail));
           setApplicationNetwork(getTrustApplicationNetworkInfo(detail));
           setBookingFormDocument(getBookingFormDocument(detail));
           savedDraft = normalizeDraft({ ...draftToSave, ...mapTrustApplicationDetailToDraft(detail) });
@@ -768,8 +804,9 @@ export function TrustApplicationPage() {
 
       if (currentStep.slug === "beneficiaries-details") {
         try {
-          const detail = await trustApplicationApi.getTrustApplication(result.TrustID);
-          setTrustPlanOptions((currentOptions) => mergeTrustPlanDetailOption(currentOptions, detail.TrustPlan));
+          const detail = await loadMatchingApplication(result.TrustID);
+          if (!active.current) return;
+          setLockedPlan(originalPlan(detail));
           setApplicationNetwork(getTrustApplicationNetworkInfo(detail));
           setBookingFormDocument(getBookingFormDocument(detail));
           savedDraft = normalizeDraft({ ...draftToSave, ...mapTrustApplicationDetailToDraft(detail) });
@@ -779,6 +816,7 @@ export function TrustApplicationPage() {
         }
       }
 
+      if (!active.current) return;
       saveApplicationDraft(savedApplicationId, savedDraft);
       notifySuccess(nextStep ? `${currentStep.label} completed. Continue with the next step.` : `${currentStep.label} completed.`, "trust-application-draft");
       if (nextStep) navigate(`/trust/applications/${savedApplicationId}/${nextStep}`);
@@ -792,10 +830,11 @@ export function TrustApplicationPage() {
   const submitApplication = async () => {
     if (isReviewSubmitDisabled) return;
     const trustId = workflow.trustId ?? parseTrustApplicationId(applicationId);
-    const payload = buildTrustApplicationStepPayload("review", trustId, draft, trustPlanOptions);
+    const payload = buildTrustApplicationStepPayload("review", trustId, draft, selectedPlan?.productCode);
     setIsSaving(true);
     try {
       const result = await trustApplicationApi.saveStep(8, payload);
+      if (!active.current) return;
       saveApplicationDraft(String(result.TrustID), draft);
       notifySuccess("Trust application submitted successfully.", "trust-application-submit");
       navigate("/trust/listing");
@@ -807,12 +846,13 @@ export function TrustApplicationPage() {
   };
 
   const showPayload = (step: StepSlug) => {
-    setPayloadPreview(buildTrustApplicationPayloadPreview(step, applicationId, draft, trustPlanOptions));
+    setPayloadPreview(buildTrustApplicationPayloadPreview(step, applicationId, draft, selectedPlan?.productCode));
   };
 
   const refreshTrustApplication = async (trustId: number, baseDraft: PersonalDetailsDraft = draft) => {
-    const detail = await trustApplicationApi.getTrustApplication(trustId);
-    setTrustPlanOptions((currentOptions) => mergeTrustPlanDetailOption(currentOptions, detail.TrustPlan));
+    const detail = await loadMatchingApplication(trustId);
+    if (!active.current) return baseDraft;
+    setLockedPlan(originalPlan(detail));
     setApplicationNetwork(getTrustApplicationNetworkInfo(detail));
     setBookingFormDocument(getBookingFormDocument(detail));
     setWorkflow(mapDetailToWorkflow(detail));
@@ -876,10 +916,11 @@ export function TrustApplicationPage() {
         <ApplicationStepNav applicationId={workflow.trustId ? String(workflow.trustId) : applicationId} currentStep={currentStep.slug} workflow={workflow} role={userRole} />
 
         <div className="min-w-0">
+          {!isPersonalDetails && !isTrustAsset && !isReview && configurationError && <p role="alert" className="mb-3 text-sm text-red-600">{configurationError}</p>}
           {isPersonalDetails ? (
-            <PersonalDetailsStep draft={draft} countryOptions={countryOptions} nationalityOptions={nationalityOptions} trustPlanOptions={trustPlanOptions} submissionNetworkOptions={isNewApplication ? createSubmissionNetworkOptions : editSubmissionNetworkOptions} applicationNetwork={applicationNetwork} isNewApplication={isNewApplication} onChange={setDraft} canShowPayload={canShowPayload} onShowPayload={() => showPayload("personal-details")} onSaveNext={() => saveDraft("trust-asset")} isSaving={isSaving} />
+            <PersonalDetailsStep draft={draft} countryOptions={countryOptions} nationalityOptions={nationalityOptions} trustPlanOptions={trustPlanOptions} selectedPlan={selectedPlan} loading={loading} loadError={loadError} onRetry={retry} configurationError={configurationError} submissionNetworkOptions={isNewApplication ? createSubmissionNetworkOptions : editSubmissionNetworkOptions} applicationNetwork={applicationNetwork} isNewApplication={isNewApplication} onChange={setDraft} canShowPayload={canShowPayload} onShowPayload={() => showPayload("personal-details")} onSaveNext={(referenceId) => saveDraft("trust-asset", { ...draft, referenceId: String(referenceId) })} isSaving={isSaving} />
           ) : isTrustAsset ? (
-            <TrustAssetStep applicationId={applicationId} draft={draft} bankOptions={bankOptions} relationshipOptions={relationshipOptions} trustPlanOptions={trustPlanOptions} onChange={setDraft} canShowPayload={canShowPayload} onShowPayload={() => showPayload("trust-asset")} onSaveNext={() => saveDraft("beneficiaries-details")} isSaving={isSaving} lockPlacementAndProceeds={isTerminalAdminEdit} />
+            <TrustAssetStep applicationId={applicationId} draft={draft} bankOptions={bankOptions} relationshipOptions={relationshipOptions} selectedPlan={lockedPlan!} onChange={setDraft} canShowPayload={canShowPayload} onShowPayload={() => showPayload("trust-asset")} onSaveNext={() => saveDraft("beneficiaries-details")} isSaving={isSaving} lockPlacementAndProceeds={isTerminalAdminEdit} />
           ) : isBeneficiariesDetails ? (
             <BeneficiariesDetailsStep applicationId={applicationId} draft={draft} countryOptions={countryOptions} nationalityOptions={nationalityOptions} relationshipOptions={relationshipOptions} onChange={setDraft} canShowPayload={canShowPayload} onShowPayload={() => showPayload("beneficiaries-details")} onSaveNext={() => saveDraft("beneficiary-allocations")} isSaving={isSaving} />
           ) : isBeneficiaryAllocations ? (
@@ -891,7 +932,7 @@ export function TrustApplicationPage() {
           ) : isCoBroker ? (
             <Navigate to={`/trust/applications/${workflow.trustId ? String(workflow.trustId) : applicationId}/review`} replace />
           ) : isReview ? (
-            <ReviewStep applicationId={applicationId} draft={draft} allocationTypeLabels={allocationTypeLabels} bankOptions={bankOptions} relationshipOptions={relationshipOptions} specialCircumstanceRelationshipOptions={specialCircumstanceRelationshipOptions} trustPlanOptions={trustPlanOptions} applicationNetwork={applicationNetwork} canShowPayload={canShowPayload} onShowPayload={() => showPayload("review")} onSubmit={submitApplication} isSaving={isSaving} submitDisabled={isReviewSubmitDisabled} />
+            <ReviewStep applicationId={applicationId} draft={draft} allocationTypeLabels={allocationTypeLabels} bankOptions={bankOptions} relationshipOptions={relationshipOptions} specialCircumstanceRelationshipOptions={specialCircumstanceRelationshipOptions} selectedPlan={lockedPlan!} reviewError={reviewError} applicationNetwork={applicationNetwork} canShowPayload={canShowPayload} onShowPayload={() => showPayload("review")} onSubmit={submitApplication} isSaving={isSaving} submitDisabled={isReviewSubmitDisabled} />
           ) : (
             null
           )}
@@ -1155,7 +1196,7 @@ function PersonalDetailsStep({
   draft,
   countryOptions,
   nationalityOptions,
-  trustPlanOptions,
+  trustPlanOptions, selectedPlan, loading, loadError, onRetry, configurationError,
   submissionNetworkOptions,
   applicationNetwork,
   isNewApplication,
@@ -1169,24 +1210,28 @@ function PersonalDetailsStep({
   countryOptions: string[];
   nationalityOptions: string[];
   trustPlanOptions: ApplicationTrustPlanOption[];
+  selectedPlan?: ApplicationTrustPlanOption;
+  loading: boolean;
+  loadError: string;
+  onRetry: () => void;
+  configurationError: string;
   submissionNetworkOptions: SubmissionNetworkSelectOption[];
   applicationNetwork: TrustApplicationNetworkInfo | null;
   isNewApplication: boolean;
   onChange: (draft: PersonalDetailsDraft) => void;
   canShowPayload: boolean;
   onShowPayload: () => void;
-  onSaveNext: () => void;
+  onSaveNext: (referenceId: number) => void;
   isSaving: boolean;
 }) {
-  const selectedPlan = useMemo(() => getSelectedTrustPlanOption(trustPlanOptions, draft.trustPlanId), [draft.trustPlanId, trustPlanOptions]);
   const [isIcModalOpen, setIsIcModalOpen] = useState(false);
   const canUploadIc = canUploadIdentityDocument(draft.identityType);
   const countrySelectOptions = useMemo(() => withPleaseSelectOption(mergeSelectedOption(countryOptions, draft.country)), [countryOptions, draft.country]);
   const nationalitySelectOptions = useMemo(() => withPleaseSelectOption(mergeSelectedOption(nationalityOptions, draft.nationality)), [nationalityOptions, draft.nationality]);
   const taxResidenceCountryOptions = useMemo(() => ["", ...mergeSelectedOption(countryOptions, draft.taxResidenceCountry)], [countryOptions, draft.taxResidenceCountry]);
   const networkSnapshot = getSubmissionNetworkSnapshotDisplay(applicationNetwork);
-  const canEditSubmissionNetwork = isNewApplication || (applicationNetwork?.CanEdit === true && submissionNetworkOptions.length > 0);
-  const showReadOnlySubmissionNetwork = !canEditSubmissionNetwork && hasSubmissionNetworkSnapshot(applicationNetwork);
+  const showReadOnlySubmissionNetwork = !isNewApplication && applicationNetwork?.CanEdit !== true;
+  const reference = resolveSubmissionNetworkReference(draft.referenceId, submissionNetworkOptions, isNewApplication, applicationNetwork);
   const networkSelectOptions = useMemo(() => withPleaseSelectOptionItem(submissionNetworkOptions), [submissionNetworkOptions]);
 
   const update = <K extends keyof PersonalDetailsDraft>(key: K, value: PersonalDetailsDraft[K]) => {
@@ -1199,19 +1244,15 @@ function PersonalDetailsStep({
       notifyError("Please select at least one source of funds.", "trust-application-step1-source-of-funds");
       return;
     }
-    if (canEditSubmissionNetwork && !parseSubmissionNetworkReferenceId(draft.referenceId)) {
-      notifyError("Please select a network tree.", "trust-application-step1-submission-network");
+    if (typeof reference === "string") {
+      notifyError(reference, "trust-application-step1-submission-network");
       return;
     }
-    if (!canEditSubmissionNetwork && !showReadOnlySubmissionNetwork) {
-      notifyError("Please select a network tree.", "trust-application-step1-submission-network");
+    if (isSaving || !selectedPlan || configurationError || loading || loadError) {
+      notifyError(loadError || configurationError || "Please select a trust plan.", "trust-application-step1-trust-plan");
       return;
     }
-    if (!draft.trustPlanId) {
-      notifyError("Please select a trust plan.", "trust-application-step1-trust-plan");
-      return;
-    }
-    onSaveNext();
+    onSaveNext(reference);
   };
 
   const handleIcConfirm = (extracted: IcExtractionData) => {
@@ -1378,27 +1419,39 @@ function PersonalDetailsStep({
             required
           />
         )}
+        {typeof reference === "string" && (showReadOnlySubmissionNetwork || !submissionNetworkOptions.length || draft.referenceId) ? (
+          <span className="mt-3 block text-xs font-semibold text-red-600">{reference}</span>
+        ) : null}
       </Section>
 
       <Section title="Plan">
+        {loading ? <p role="status" className="flex gap-2 text-sm"><Loader2 className="h-4 w-4 animate-spin" />Loading eligible Trust Plans...</p>
+          : loadError ? <div role="alert" className="space-y-2 text-sm text-red-600"><p>{loadError}</p><Button type="button" variant="outline" onClick={onRetry}>Retry</Button></div>
+          : !trustPlanOptions.length ? <div role="status" className="text-sm"><strong>No eligible Trust Plans available.</strong><p>There are currently no active Trust Plans available for your execution rank.</p></div>
+          : null}
+        {!isNewApplication && <p className="mb-3 flex items-center gap-2 text-sm text-textSecondary"><Lock className="h-4 w-4" />The Trust Plan cannot be changed after the application has been created.</p>}
+        {selectedPlan && configurationError && <p role="alert" className="text-sm text-red-600">{configurationError}</p>}
         <div className="grid gap-3 lg:grid-cols-3">
           {trustPlanOptions.map((plan) => {
-            const selected = plan.productCode === selectedPlan.productCode;
+            const selected = plan.productCode === selectedPlan?.productCode;
             return (
               <button
                 key={plan.productCode}
                 type="button"
-                onClick={() => update("trustPlanId", plan.productCode)}
+                disabled={!isNewApplication || isSaving}
+                aria-pressed={selected}
+                onClick={isNewApplication ? () => update("trustPlanId", plan.productCode) : undefined}
                 className={selected ? "rounded-lg border border-ink bg-ink p-4 text-left text-white shadow-soft" : "rounded-lg border border-line bg-white p-4 text-left transition hover:border-brandGold hover:bg-[#FFFBEB]"}
               >
                 <span className="flex items-start justify-between gap-3">
                   <span>
                     <span className={selected ? "block text-sm font-semibold text-white" : "block text-sm font-semibold text-textPrimary"}>{plan.productName}</span>
                     <span className={selected ? "mt-1 block text-xs leading-5 text-gray-200" : "mt-1 block text-xs leading-5 text-textSecondary"}>
-                      {plan.productCategory} plan, minimum placement {formatCurrency(plan.minimumPlacement)}, {plan.payoutFrequency || "configured"} payout.
+                      {[plan.productCategory === "MYTRUST" ? "MyTrust" : plan.productCategory, "Minimum " + formatPlacement(plan.minimumPlacement), planPeriod(plan),
+                        plan.payoutFrequency && fromReferenceCode(plan.payoutFrequency) + " payout"].filter(Boolean).join(" \u00B7 ")}
                     </span>
                   </span>
-                  <StatusBadge status={plan.productStatus} />
+                  {plan.productStatus && <StatusBadge status={fromReferenceCode(plan.productStatus)} />}
                 </span>
               </button>
             );
@@ -1413,7 +1466,7 @@ function PersonalDetailsStep({
             Show Payload
           </Button>
         ) : null}
-        <Button type="submit" disabled={isSaving}>
+        <Button type="submit" disabled={isSaving || loading || !!loadError || !selectedPlan || !!configurationError}>
           {isSaving ? "Saving..." : "Save & Next"}
           <ArrowRight className="h-4 w-4" />
         </Button>
@@ -1427,7 +1480,7 @@ function TrustAssetStep({
   draft,
   bankOptions,
   relationshipOptions,
-  trustPlanOptions,
+  selectedPlan,
   onChange,
   canShowPayload,
   onShowPayload,
@@ -1439,7 +1492,7 @@ function TrustAssetStep({
   draft: PersonalDetailsDraft;
   bankOptions: SelectOption[];
   relationshipOptions: SelectOption[];
-  trustPlanOptions: ApplicationTrustPlanOption[];
+  selectedPlan: ApplicationTrustPlanOption;
   onChange: (draft: PersonalDetailsDraft) => void;
   canShowPayload: boolean;
   onShowPayload: () => void;
@@ -1447,20 +1500,13 @@ function TrustAssetStep({
   isSaving: boolean;
   lockPlacementAndProceeds?: boolean;
 }) {
-  const selectedPlan = getSelectedTrustPlanOption(trustPlanOptions, draft.trustPlanId);
-  const minimumAmount = selectedPlan.minimumPlacement;
-  const placementIncrement = selectedPlan.placementIncrement && selectedPlan.placementIncrement > 0 ? selectedPlan.placementIncrement : undefined;
-  const maximumAmount = selectedPlan.maximumPlacement;
-  const isDividendRedepositDisabled = selectedPlan.allowDividendRedeposit === false;
+  const { minimumPlacement: minimumAmount, maximumPlacement: maximumAmount, placementIncrement } = selectedPlan;
+  const isDividendRedepositDisabled = selectedPlan.allowDividendRedeposit !== true;
+  const amountError = lockPlacementAndProceeds ? "" : placementError(draft.trustAssetAmount, selectedPlan);
   const settlorBankOptions = useMemo(() => withPleaseSelectOptionItem(bankOptions), [bankOptions]);
   const paymentBankOptions = useMemo(() => withPleaseSelectOptionItem(bankOptions), [bankOptions]);
   const thirdPartyRelationshipOptions = useMemo(() => mergeSelectedSelectOption(relationshipOptions, draft.thirdPartyRelationship), [relationshipOptions, draft.thirdPartyRelationship]);
 
-  useEffect(() => {
-    if (lockPlacementAndProceeds) return;
-    if (!isDividendRedepositDisabled || draft.guaranteedReturnInstruction !== redepositTrustAssetOption) return;
-    onChange({ ...draft, guaranteedReturnInstruction: "" });
-  }, [draft, isDividendRedepositDisabled, lockPlacementAndProceeds, onChange]);
 
   const update = <K extends keyof PersonalDetailsDraft>(key: K, value: PersonalDetailsDraft[K]) => {
     onChange({ ...draft, [key]: value });
@@ -1468,12 +1514,9 @@ function TrustAssetStep({
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (isDividendRedepositDisabled && draft.guaranteedReturnInstruction === redepositTrustAssetOption) {
-      notifyError("Selected trust plan does not allow trust proceeds to be re-deposited as Trust Asset.", "trust-application-step2-trust-proceeds-redeposit");
-      return;
-    }
-    if (!draft.guaranteedReturnInstruction) {
-      notifyError("Please select a trust proceeds option.", "trust-application-step2-trust-proceeds");
+    const error = lockPlacementAndProceeds ? "" : amountError || proceedsError(draft.guaranteedReturnInstruction, selectedPlan);
+    if (error) {
+      notifyError(error, "trust-application-step2-asset");
       return;
     }
     onSaveNext();
@@ -1485,19 +1528,19 @@ function TrustAssetStep({
         <div className="grid gap-4 xl:grid-cols-[minmax(280px,0.82fr)_1fr]">
           <div className="space-y-3">
             <TextInput label="Trust Name" value={draft.trustName} onChange={(value) => update("trustName", toUppercaseInput(value))} required maxLength={200} />
-            <TextInput label="Trust Asset Amount (MYR)" type="number" value={draft.trustAssetAmount} onChange={(value) => update("trustAssetAmount", value)} required step={placementIncrement} disabled={lockPlacementAndProceeds} />
+            <TextInput label="Trust Asset Amount (MYR)" type="number" value={draft.trustAssetAmount} onChange={(value) => update("trustAssetAmount", value)} required min={minimumAmount ?? undefined} step={placementIncrement || 0.01} disabled={lockPlacementAndProceeds} />
+            {amountError && <p role="alert" className="text-sm text-red-600">{amountError}</p>}
             <div className="rounded-lg border border-line bg-soft px-4 py-3">
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <div className="text-xs font-semibold uppercase tracking-wide text-textSecondary">Minimum Amount</div>
-                  <div className="mt-1 text-lg font-semibold text-textPrimary">{formatCurrency(minimumAmount)}</div>
+                  <div className="mt-1 text-lg font-semibold text-textPrimary">{formatPlacement(minimumAmount)}</div>
                 </div>
-                {maximumAmount !== null ? (
-                  <div>
-                    <div className="text-xs font-semibold uppercase tracking-wide text-textSecondary">Maximum Amount</div>
-                    <div className="mt-1 text-lg font-semibold text-textPrimary">{formatCurrency(maximumAmount)}</div>
-                  </div>
-                ) : null}
+                <div>
+                  <div className="text-xs font-semibold uppercase tracking-wide text-textSecondary">Maximum Amount</div>
+                  <div className="mt-1 text-lg font-semibold text-textPrimary">{maximumAmount === null ? "No Maximum" : formatPlacement(maximumAmount)}</div>
+                </div>
+                {!!placementIncrement && <div className="text-sm text-textPrimary">Placement Increment {formatPlacement(placementIncrement)}</div>}
               </div>
               <div className="mt-1 text-xs text-textSecondary">Based on selected plan: {selectedPlan.productName}</div>
             </div>
@@ -1521,6 +1564,9 @@ function TrustAssetStep({
       </Section>
 
       <Section title="Trust Proceeds">
+        {!lockPlacementAndProceeds && isDividendRedepositDisabled && <p className="mb-3 text-sm text-textSecondary">
+          {selectedPlan.allowDividendRedeposit === false ? "Dividend redeposit is not available for the selected Trust Plan." : "The Trust Plan dividend redeposit configuration is unavailable."}
+        </p>}
         <div className="grid gap-3 sm:grid-cols-2">
           {guaranteedReturnOptions.map((option) => {
             const disabled = lockPlacementAndProceeds || (isDividendRedepositDisabled && option.value === redepositTrustAssetOption);
@@ -2982,7 +3028,7 @@ function ReviewStep({
   bankOptions,
   relationshipOptions,
   specialCircumstanceRelationshipOptions,
-  trustPlanOptions,
+  selectedPlan, reviewError,
   applicationNetwork,
   canShowPayload,
   onShowPayload,
@@ -2996,7 +3042,8 @@ function ReviewStep({
   bankOptions: SelectOption[];
   relationshipOptions: SelectOption[];
   specialCircumstanceRelationshipOptions: SelectOption[];
-  trustPlanOptions: ApplicationTrustPlanOption[];
+  selectedPlan: ApplicationTrustPlanOption;
+  reviewError: string;
   applicationNetwork: TrustApplicationNetworkInfo | null;
   canShowPayload: boolean;
   onShowPayload: () => void;
@@ -3005,7 +3052,7 @@ function ReviewStep({
   submitDisabled: boolean;
 }) {
   const beneficiaries = draft.beneficiaries.length ? draft.beneficiaries : [createEmptyBeneficiary()];
-  const selectedPlan = getSelectedTrustPlanOption(trustPlanOptions, draft.trustPlanId);
+
   const networkSnapshot = getSubmissionNetworkSnapshotDisplay(applicationNetwork);
   const interpreterRelationshipOptions = useMemo(
     () => mergeSelectedSelectOption(specialCircumstanceRelationshipOptions, draft.interpreterRelationship),
@@ -3031,13 +3078,15 @@ function ReviewStep({
                   <p className="mt-1 text-sm text-textSecondary">Key information before final submission.</p>
                 </div>
                 <div className="rounded-lg border border-brandGold/30 bg-white px-3 py-2 text-sm font-semibold text-textPrimary">
-                  Ready for final review and submission.
+                  {reviewError || (submitDisabled ? "Submission unavailable." : "Ready for final review and submission.")}
                 </div>
               </div>
               <div className="mt-4 grid gap-3 lg:grid-cols-2">
                 <SummaryRow label="Settlor" value={draft.fullName} />
                 <SummaryRow label="Submission Network" value={networkSnapshot.networkTree} />
                 <SummaryRow label="Trust Plan" value={selectedPlan.productName} />
+                <SummaryRow label="Fund Management Period" value={planPeriod(selectedPlan)} />
+                <SummaryRow label="Dividend Payout Frequency" value={fromReferenceCode(selectedPlan.payoutFrequency)} />
                 <SummaryRow label="Payment Method" value={formatPaymentMethodOption(draft.paymentMethod)} />
                 <SummaryRow label="Trust Name" value={draft.trustName} />
                 <SummaryRow label="Trust Asset Amount" value={draft.trustAssetAmount ? `RM ${Number(draft.trustAssetAmount).toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ""} />
@@ -3294,76 +3343,16 @@ function validateSupportingDocumentFile(file: File) {
   return "";
 }
 
-function mapTrustProductOptions(products: TrustProductListItem[]): ApplicationTrustPlanOption[] {
-  return products
-    .map((product) => ({
-      productCode: product.ProductCode?.trim(),
-      productName: product.ProductName?.trim(),
-      productCategory: product.ProductCategoryName?.trim() || product.ProductCategory?.trim() || "",
-      minimumPlacement: Number(product.MinimumPlacement ?? 0),
-      placementIncrement: toNullableFiniteNumber(product.PlacementIncrement),
-      maximumPlacement: toNullableFiniteNumber(product.MaximumPlacement),
-      payoutFrequency: product.PayoutFrequency?.trim() ?? "",
-      allowDividendRedeposit: toOptionalBoolean(product.AllowDividendRedeposit),
-      productStatus: product.ProductStatus?.trim() || "Active"
-    }))
-    .filter((product): product is ApplicationTrustPlanOption => Boolean(product.productCode && product.productName));
+async function loadMatchingApplication(trustId: number) {
+  const detail = await trustApplicationApi.getTrustApplication(trustId);
+  if (detail.TrustID !== trustId) throw new Error("The returned application does not match the requested Trust ID.");
+  return detail;
 }
 
-function mapMockTrustPlanOptions(): ApplicationTrustPlanOption[] {
-  return trustPlanMockData
-    .filter((plan) => plan.basicInfo.productStatus === "Active")
-    .map((plan) => ({
-      productCode: plan.basicInfo.productCode,
-      productName: plan.basicInfo.productName,
-      productCategory: plan.basicInfo.productCategory,
-      minimumPlacement: Number(plan.basicInfo.minimumPlacement ?? 0),
-      placementIncrement: toNullableFiniteNumber(plan.basicInfo.placementIncrement),
-      maximumPlacement: toNullableFiniteNumber(plan.basicInfo.maximumPlacement),
-      payoutFrequency: plan.payoutConfig.payoutFrequency,
-      allowDividendRedeposit: plan.payoutConfig.allowDividendRedeposit,
-      productStatus: plan.basicInfo.productStatus
-    }));
-}
-
-function mergeTrustPlanDetailOption(options: ApplicationTrustPlanOption[], trustPlan?: TrustApplicationPlanDetail | null) {
-  const detailOption = mapTrustPlanDetailOption(trustPlan);
-  if (!detailOption) return options;
-
-  const existingIndex = options.findIndex((option) => option.productCode === detailOption.productCode);
-  if (existingIndex < 0) return [detailOption, ...options];
-
-  return options.map((option, index) => index === existingIndex ? { ...option, ...detailOption } : option);
-}
-
-function mapTrustPlanDetailOption(trustPlan?: TrustApplicationPlanDetail | null): ApplicationTrustPlanOption | null {
-  if (!trustPlan) return null;
-
-  const productCode = trustPlan?.ProductCode?.trim();
-  const productName = trustPlan?.ProductName?.trim();
-  if (!productCode || !productName) return null;
-
-  return {
-    productCode,
-    productName,
-    productCategory: trustPlan.ProductCategory?.trim() || "",
-    minimumPlacement: Number(trustPlan.MinimumPlacement ?? 0),
-    placementIncrement: toNullableFiniteNumber(trustPlan.PlacementIncrement),
-    maximumPlacement: toNullableFiniteNumber(trustPlan.MaximumPlacement),
-    payoutFrequency: "",
-    allowDividendRedeposit: toOptionalBoolean(trustPlan.AllowDividendRedeposit),
-    productStatus: "Active"
-  };
-}
-
-function getSelectedTrustPlanOption(options: ApplicationTrustPlanOption[], selectedProductCode: string) {
-  return options.find((plan) => plan.productCode === selectedProductCode) ?? options[0] ?? mapMockTrustPlanOptions()[0];
-}
-
-function resolveProductCode(selectedProductCode: string, options: ApplicationTrustPlanOption[]) {
-  const selected = selectedProductCode.trim();
-  if (options.some((plan) => plan.productCode === selected)) return selected;
-  return selected || options[0]?.productCode || "";
+function proceedsError(value: string, plan: ApplicationTrustPlanOption) {
+  if (!guaranteedReturnOptions.some(option => option.value === value)) return "Please select a trust proceeds option.";
+  return value === redepositTrustAssetOption && plan.allowDividendRedeposit !== true
+    ? "Dividend redeposit is not available for the selected Trust Plan." : "";
 }
 
 function mapCountryNameOptions(countries: CountryLookupItem[]) {
@@ -3680,6 +3669,7 @@ async function uploadPendingSupportingDocumentsIfNeeded(
 function mapTrustApplicationDetailToDraft(detail: TrustApplicationDetail): Partial<PersonalDetailsDraft> {
   return {
     ...mapStep1ToDraft(detail.Step1),
+    trustPlanId: typeof detail.ProductCode === "string" ? detail.ProductCode.trim() : "",
     ...mapStep2ToDraft(detail.Step2, detail.TrustName),
     ...mapStep3ToDraft(detail.Step3),
     ...mapStep4ToDraft(detail.Step4),
@@ -3717,13 +3707,13 @@ function buildTrustApplicationPayloadPreview(
   step: StepSlug,
   applicationId: string,
   draft: PersonalDetailsDraft,
-  trustPlanOptions: ApplicationTrustPlanOption[] = []
+  productCode?: string
 ): PayloadPreview {
   const trustId = parseTrustApplicationId(applicationId);
   const stepNumber = steps.findIndex((entry) => entry.slug === step) + 1;
   const title = steps.find((entry) => entry.slug === step)?.label ?? "Trust Submission";
   const endpoint = step === "review" ? "/api/trust-application/submit" : `/api/trust-application/step-${stepNumber}`;
-  const payload = buildTrustApplicationStepPayload(step, trustId, draft, trustPlanOptions);
+  const payload = buildTrustApplicationStepPayload(step, trustId, draft, productCode);
 
   return { step, title, endpoint, payload };
 }
@@ -3732,13 +3722,13 @@ function buildTrustApplicationStepPayload(
   step: StepSlug,
   trustId: number | null,
   draft: PersonalDetailsDraft,
-  trustPlanOptions: ApplicationTrustPlanOption[] = []
+  productCode?: string
 ): Record<string, unknown> {
   switch (step) {
     case "personal-details":
       return {
         TrustID: trustId,
-        ProductCode: resolveProductCode(draft.trustPlanId, trustPlanOptions),
+        ProductCode: productCode,
         FullName: draft.fullName,
         IdentityType: toReferenceCode(draft.identityType),
         IdentityNo: draft.identityNumber,
@@ -3905,7 +3895,7 @@ function mapStep1ToDraft(step?: Record<string, unknown> | null): Partial<Persona
   if (!step) return {};
   const sourceOfFunds = asArray(step.SourceOfFunds);
   return {
-    trustPlanId: asString(step.ProductCode),
+
     fullName: toUppercaseInput(asString(step.FullName)),
     identityType: normalizeSelectOptionValue(asString(step.IdentityType), identityTypeSelectOptions),
     identityNumber: toUppercaseInput(cleanNricIdentityNumber(asString(step.IdentityType), asString(step.IdentityNo))),
@@ -3931,7 +3921,7 @@ function mapStep1ToDraft(step?: Record<string, unknown> | null): Partial<Persona
     occupation: asString(step.Occupation),
     annualIncome: normalizeSelectOptionValue(asString(step.AnnualIncomeCode), annualIncomeOptions),
     totalNetWorth: normalizeSelectOptionValue(asString(step.NetWorthCode), netWorthOptions),
-    referenceId: asNumberString(step.ReferenceID),
+    referenceId: parseSubmissionNetworkReferenceId(step.ReferenceID)?.toString() ?? "",
     sourceOfFunds: sourceOfFunds.length ? sourceOfFunds.map((source) => fromReferenceCode(asString(source.SourceCode))).filter(Boolean) : emptyDraft.sourceOfFunds,
     otherSourceOfFunds: asString(sourceOfFunds.find((source) => fromReferenceCode(asString(source.SourceCode)) === "Other")?.OtherDescription)
   };
@@ -4215,11 +4205,6 @@ function asNumberString(value: unknown) {
   return Number.isFinite(numericValue) ? String(numericValue) : "";
 }
 
-function toNullableFiniteNumber(value: unknown) {
-  if (value === null || value === undefined || value === "") return null;
-  const numericValue = Number(value);
-  return Number.isFinite(numericValue) ? numericValue : null;
-}
 
 function toOptionalBoolean(value: unknown) {
   if (typeof value === "boolean") return value;
@@ -4384,6 +4369,7 @@ function TextInput({
   className = "",
   maxLength,
   step,
+  min,
   sanitizeNoDashSpace = false
 }: {
   label: string;
@@ -4395,6 +4381,7 @@ function TextInput({
   className?: string;
   maxLength?: number;
   step?: number | string;
+  min?: number;
   sanitizeNoDashSpace?: boolean;
 }) {
   if (type === "date") {
@@ -4419,6 +4406,7 @@ function TextInput({
         disabled={disabled}
         maxLength={maxLength}
         step={step}
+        min={min}
         value={value}
         onChange={(event) => onChange(sanitizeNoDashSpace ? removeHyphenAndSpaces(event.target.value) : event.target.value)}
         className="h-10 w-full rounded-lg border border-line bg-white px-3 text-sm font-semibold text-textPrimary transition focus:border-ink focus:outline-none focus:ring-1 focus:ring-ink disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-textSecondary"
@@ -4586,7 +4574,7 @@ function normalizeDraft(draft: PersonalDetailsDraft): PersonalDetailsDraft {
     thirdPartyIdentityNumber: toUppercaseInput(draft.thirdPartyIdentityNumber || ""),
     annualIncome: normalizeSelectOptionValue(draft.annualIncome, annualIncomeOptions),
     totalNetWorth: normalizeSelectOptionValue(draft.totalNetWorth, netWorthOptions),
-    referenceId: asNumberString(draft.referenceId),
+    referenceId: parseSubmissionNetworkReferenceId(draft.referenceId)?.toString() ?? "",
     ocrConfidence: draft.ocrConfidence && typeof draft.ocrConfidence === "object" ? { ...defaultOcrConfidenceScores, ...draft.ocrConfidence } : { ...defaultOcrConfidenceScores },
     paymentMethod: normalizePaymentMethod(draft.paymentMethod || ""),
     trustName: toUppercaseInput(draft.trustName || ""),
@@ -4648,8 +4636,3 @@ function normalizeDraft(draft: PersonalDetailsDraft): PersonalDetailsDraft {
     })
   };
 }
-
-function formatCurrency(value?: number) {
-  return `RM ${Number(value ?? 0).toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
-

@@ -52,6 +52,10 @@ export interface TrustApplicationStepStatus {
 }
 
 export interface TrustApplicationPlanDetail {
+  ProductStatus?: string | null;
+  ReturnMethod?: string | null;
+  PayoutFrequency?: string | null;
+  CalculationStart?: string | null;
   ProductCode?: string | null;
   ProductName?: string | null;
   ProductCategory?: string | null;
@@ -641,6 +645,7 @@ export const trustApplicationApi = {
   async saveStep(step: number, payload: Record<string, unknown>) {
     const endpoint = step === 8 ? "/trust-application/submit" : `/trust-application/step-${step}`;
     const response = await apiClient.post<ApiEnvelope<TrustApplicationStepResult>>(endpoint, payload);
+    if (step === 1) return unwrapResponse(response.data, "Unable to save personal details.");
     return response.data.Data;
   },
 
